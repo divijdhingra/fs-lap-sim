@@ -2,6 +2,8 @@
 // The physics runs in Python inside a web worker (see worker.js).
 
 import { readLayouts, writeLayouts, layoutId, geometry, openBuilder, CONE } from "./builder.js";
+import { BACKENDS, CAPS, probe, toRunFile, runFileCsv } from "./backends.js";
+import { rate } from "./correlation.js";
 
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -503,6 +505,24 @@ function drawValidation() {
   mk("valPower", L.p.slice(0, n), (r) => r.ch.p.slice(0, n), true);
 }
 
+// ---------- correlation rating (ISO/TS 18571 method, see correlation.js) ----------
+function drawCorrelation() {
+  const A = state.results.A, L = validation, card = $("corrCard");
+  card.hidden = !(L && A && A.track_id === "fsuk_endurance" && A.shown_lap === 2);
+  if (card.hidden) return;
+  const n = Math.min(A.ch.v.length, L.v.length);
+  const rows = [
+    ["Speed", "vCar", L.v.slice(0, n), A.ch.v.slice(0, n)],
+    ["Battery power", "PBatt", L.p.slice(0, n), A.ch.p.slice(0, n)],
+  ].map(([label, ch, log, sim]) => [label, ch, rate(log, sim)]);
+  const bar = (x) => `<span class="subbar"><i style="width:${(100 * x).toFixed(0)}%"></i></span>${fmt(x, 2)}`;
+  const worst = rows.reduce((w, r) => (r[2].R < w.R ? r[2] : w), rows[0][2]);
+  $("corrOverall").innerHTML = `Run grade <span class="grade ${worst.grade.cls}">${worst.grade.name}</span>`;
+  $("corrOut").innerHTML = `<table class="ctab"><thead><tr><th>Channel (Setup A vs fastest logged lap)</th><th>Corridor</th><th>Phase</th><th>Magnitude</th><th>Slope</th><th>R</th><th>Grade</th></tr></thead><tbody>` +
+    rows.map(([label, ch, r]) => `<tr><td>${label} <span class="delta">${ch}</span></td><td>${bar(r.Z)}</td><td>${bar(r.P)}</td><td>${bar(r.M)}</td><td>${bar(r.S)}</td><td><b>${fmt(r.R, 3)}</b></td><td><span class="grade ${r.grade.cls}">${r.grade.name}</span></td></tr>`).join("") +
+    `</tbody></table>`;
+}
+
 // ---------- grip envelope (g-g-v) ----------
 function drawGgv() {
   const res = shown(), other = state.compare ? state.results[shownKey() === "A" ? "B" : "A"] : null;
@@ -631,7 +651,7 @@ function drawSweep() {
   for (const [id, data] of [["swT", time], ["swE", energy]]) drawLineChart($(id), { n, dots: true, xlabels: true, dx: 1, xfmt: (t) => String(vals[t]), series: [{ data, colour }] });
 }
 
-function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); }
+function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); }
 
 // ---------- running the simulation ----------
 function schedule(delay = 300) { clearTimeout(runTimer); runTimer = setTimeout(runNow, delay); }
@@ -772,6 +792,45 @@ function drawPoints() {
   }
   html += `<tr><td><b>Total</b></td><td></td>${keys.map((k) => `<td></td><td><b>${fmt(tot[k], 1)}</b></td>`).join("")}<td>450</td></tr></tbody></table>`;
   $("ptsOut").innerHTML = html;
+}
+
+// ---------- points for the money ----------
+// Each upgrade is a set of changes to Setup A's car figures (added to the current value).
+// Costs are examples to be replaced with the team's own quotes.
+const UPGRADES = [
+  { name: "Carbon wheel rims", cost: 2400, note: "4 kg lighter", dcar: { mass_car: -4 } },
+  { name: "Bigger aero package", cost: 3000, note: "ClA +0.6 m², CdA +0.15 m², 2 kg heavier", dcar: { cl_a: 0.6, cd_a: 0.15, mass_car: 2 } },
+  { name: "Lower centre of gravity", cost: 1500, note: "CoG 20 mm lower (battery repack)", dcar: { cg_height: -0.02 } },
+  { name: "Stiffer anti-roll bars", cost: 400, note: "front and rear +50 N·m/deg", dcar: { arb_f: 50, arb_r: 50 } },
+];
+let costRows = null;
+const totalPoints = (runs) => EVENTS.reduce((s, ev) => s + eventPoints(ev, runs[ev.id].time, ev.best, runs[ev.id].finished), 0);
+async function runCost() {
+  const btn = $("costRun"), out = $("costOut");
+  btn.disabled = true;
+  const base = clone(state.setups.A), all = [{ name: "Setup A as it is", setup: base }].concat(UPGRADES.map((u) => {
+    const s = clone(base);
+    for (const [k, d] of Object.entries(u.dcar)) { const p = paramDef(k); s.car[k] = +Math.min(p.max, Math.max(p.min, s.car[k] + d)).toFixed(4); }
+    return { ...u, setup: s };
+  }));
+  let done = 0; const total = all.length * EVENTS.length;
+  out.innerHTML = `<p class="sub">Running ${total} event simulations…</p>`;
+  const res = await Promise.all(all.flatMap((u, i) => EVENTS.map((ev) => ask(ev.track, u.setup).then((r) => { out.innerHTML = `<p class="sub">Running event simulations: ${++done} of ${total}…</p>`; return [i, ev.id, r]; }))));
+  const runs = all.map(() => ({})); for (const [i, id, r] of res) runs[i][id] = r;
+  costRows = all.map((u, i) => ({ ...u, runs: runs[i] }));
+  btn.disabled = false; drawCost();
+}
+function drawCost() {
+  if (!costRows) return;
+  const base = costRows[0], p0 = totalPoints(base.runs);
+  const rows = costRows.slice(1).map((u, i) => {
+    const dp = totalPoints(u.runs) - p0, dt = EVENTS.map((ev) => u.runs[ev.id].time - base.runs[ev.id].time);
+    return { u, i, dp, dt, per: u.cost > 0 ? dp / (u.cost / 1000) : 0 };
+  }).sort((a, b) => b.per - a.per);
+  const top = Math.max(1e-9, ...rows.map((r) => r.per));
+  $("costOut").innerHTML = `<table class="ctab"><thead><tr><th>Upgrade</th><th>Cost, £</th>${EVENTS.map((ev) => `<th>${ev.name}, Δs</th>`).join("")}<th>Δ points</th><th>Points per £1,000</th></tr></thead><tbody>` +
+    rows.map(({ u, i, dp, dt, per }) => `<tr><td>${esc(u.name)}<br><span class="delta">${esc(u.note)}</span></td><td><input class="cost" type="number" min="0" step="50" data-i="${i}" value="${u.cost}"></td>${dt.map((d, k) => `<td>${u.runs[EVENTS[k].id].finished ? signed(d, 2) : "did not finish"}</td>`).join("")}<td>${signed(dp, 1)}</td><td><b>${fmt(per, 2)}</b><span class="vbar" style="width:${per > 0 ? Math.round(90 * per / top) : 0}px"></span></td></tr>`).join("") +
+    `</tbody></table><p class="hint">Setup A scores ${fmt(p0, 1)} of 450 dynamic points with the fastest-car times above. Negative Δs means faster. Efficiency (75 points) is not counted yet.</p>`;
 }
 
 // ---------- tracks: picker, distance, drawn layouts ----------
@@ -980,6 +1039,28 @@ function fillForm() {
   $("form").querySelectorAll("[data-key]").forEach((el) => { el.value = state.setups[state.active][el.dataset.scope][el.dataset.key]; markChanged(el); });
   $("tabA").classList.toggle("on", state.active === "A"); $("tabB").classList.toggle("on", state.active === "B");
 }
+// ---------- simulator (backend) picker, see backends.js ----------
+const engine = { id: "python", live: { python: true } };
+function drawEngines() {
+  $("engines").innerHTML = BACKENDS.map((b) => `<button class="engine${b.id === engine.id ? " on" : ""}" data-b="${b.id}" role="radio" aria-checked="${b.id === engine.id}"><b>${b.name}</b><span>${b.where}</span><span class="st${engine.live[b.id] ? " live" : ""}"><i></i>${engine.live[b.id] ? "Connected" : "Not connected"} · ${b.stage}</span></button>`).join("");
+  const b = BACKENDS.find((q) => q.id === engine.id), py = BACKENDS[0];
+  $("engineCaps").innerHTML = `<div class="caps">` + Object.entries(CAPS).map(([k, label]) =>
+    b.caps.includes(k) ? `<div>${label}</div>` : py.caps.includes(k) ? `<div class="chain">${label}: borrowed from the Python engine</div>` : `<div class="no">${label}</div>`).join("") + `</div>` +
+    (engine.live[b.id] ? "" : `<p class="hint">${b.name} is not connected, so the results on this page are still from the Python engine. When its local server is running on this PC, it will be picked up here.</p>`);
+}
+async function initEngines() {
+  drawEngines();
+  for (const b of BACKENDS) engine.live[b.id] = await probe(b);
+  drawEngines();
+  $("engines").onclick = (e) => { const el = e.target.closest("[data-b]"); if (el) { engine.id = el.dataset.b; drawEngines(); } };
+  $("runFileBtn").onclick = () => {
+    const A = state.results.A; if (!A) return;
+    const rf = toRunFile(A, { backend: "python (in-page engine)", car: state.setups.A.car, cond: state.setups.A.cond });
+    const url = URL.createObjectURL(new Blob([runFileCsv(rf)], { type: "text/csv" }));
+    const a = document.createElement("a"); a.href = url; a.download = `run-${A.track_id}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+}
+
 function wire() {
   $("preset").onchange = (e) => {
     const p = state.schema.presets.find((q) => q.id === e.target.value); if (!p) return;
@@ -988,8 +1069,10 @@ function wire() {
     fillForm(); runNow();
   };
   $("optRun").onclick = () => optimise().catch((err) => { $("optOut").textContent = "Optimiser stopped: " + err.message; $("optRun").disabled = false; });
+  $("costRun").onclick = () => runCost().catch((err) => { $("costOut").textContent = "Could not calculate: " + err.message; $("costRun").disabled = false; });
+  $("costOut").addEventListener("change", (e) => { const u = costRows && costRows[+e.target.dataset.i + 1]; if (u && +e.target.value >= 0) { u.cost = +e.target.value; UPGRADES[+e.target.dataset.i].cost = u.cost; drawCost(); } });
   $("ptsRun").onclick = () => runPoints().catch((err) => { $("ptsOut").textContent = "Could not calculate: " + err.message; $("ptsRun").disabled = false; });
-  $("ptsOut").addEventListener("change", (e) => { const ev = EVENTS.find((q) => q.id === e.target.dataset.ev); if (ev && +e.target.value > 0) { ev.best = +e.target.value; drawPoints(); } });
+  $("ptsOut").addEventListener("change", (e) => { const ev = EVENTS.find((q) => q.id === e.target.dataset.ev); if (ev && +e.target.value > 0) { ev.best = +e.target.value; drawPoints(); drawCost(); } });
   $("tabA").onclick = () => { state.active = "A"; fillForm(); renderAll(); };
   $("tabB").onclick = () => { state.active = "B"; fillForm(); if (!state.compare) { state.compare = true; $("compare").checked = true; runNow(); } else renderAll(); };
   $("compare").onchange = (e) => { state.compare = e.target.checked; if (!state.compare) { state.active = "A"; fillForm(); } runNow(); };
@@ -1007,7 +1090,7 @@ function wire() {
   window.addEventListener("resize", () => { drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); });
 }
 
-wire(); wirePicker();
+wire(); wirePicker(); initEngines();
 // One engine per setup, so A and B are simulated side by side rather than in turn.
 for (const k of ["A", "B"]) {
   workers[k] = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
