@@ -62,6 +62,32 @@
     <div id="kpis" class="kpis"></div>
     <div id="notice" class="notice" hidden></div>
 
+    <div class="card" id="engineCard">
+      <div class="card-head"><h2>Simulator</h2><button id="runFileBtn" class="ghost">Download this run (run file, CSV)</button></div>
+      <p class="sub">The page talks to every simulator the same way, so it can run on this Python engine now, the team's MATLAB lap sim next, and the team's Simulink model later, without changing the page. Pick one to see what it can work out. The team simulators run on a team PC through a small local server (private repo); when it is running on this PC they show as connected.</p>
+      <div id="engines" class="engines" role="radiogroup" aria-label="Simulator"></div>
+      <div id="engineCaps"></div>
+    </div>
+
+    <div class="card" id="localCard" hidden>
+      <div class="card-head"><h2 id="localTitle">Run on this PC</h2><span id="localState" class="local-state"></span></div>
+      <p class="sub" id="localIntro"></p>
+      <div class="local-form">
+        <label>Track <select id="lTrack"></select></label>
+        <label>Laps <input id="lLaps" type="number" min="1" max="60" value="1"></label>
+        <button id="lEndu" class="ghost" title="Enough laps for about 22 km">Endurance (about 22 km)</button>
+        <span class="chain-only"><label>Battery <input id="lBatt" type="number" step="0.1" min="2" max="12"> kWh</label>
+        <label>Start charge <input id="lSoc" type="number" min="10" max="100"> %</label>
+        <label>Power limit <input id="lCap" type="number" min="5" max="80"> kW</label>
+        <label>Drivetrain efficiency <input id="lEff" type="number" min="60" max="99"> %</label>
+        <label>Air <input id="lAir" type="number" min="-5" max="45"> °C</label></span>
+        <button id="lRun" class="primary">Run</button>
+      </div>
+      <div id="lJobs"></div>
+      <div id="localOut"></div>
+      <div id="lLibrary"></div>
+    </div>
+
     <div class="grid2">
       <div class="card">
         <div class="card-head">
@@ -162,6 +188,12 @@
       <div id="ptsOut"></div>
     </div>
 
+    <div class="card" id="costCard">
+      <div class="card-head"><h2>Points for the money</h2><button id="costRun" class="primary">Rank these upgrades</button></div>
+      <p class="sub">For each upgrade, runs all four dynamic events with and without it on Setup A, works out the points gained, and divides by what it costs: <b>points per £1,000</b>. That ranks upgrades on value, not just lap time. Costs and changes below are examples; type your own. A change only gains points if the simulator models its effect, so treat a near-zero result for something like dampers as a limit of the model, not proof the part is useless. Uses the fastest-car times typed in the points card above.</p>
+      <div id="costOut"></div>
+    </div>
+
     <div class="card" id="valCard" hidden>
       <div class="card-head"><h2>Validation against logged data</h2><div id="valLegend" class="series-legend"></div></div>
       <p class="sub" id="valIntro"></p>
@@ -169,6 +201,13 @@
       <div class="chart"><div class="ct"><span>Speed over one flying lap, km/h</span></div><canvas id="valSpeed"></canvas></div>
       <div class="chart"><div class="ct"><span>Battery power over one flying lap, kW</span></div><canvas id="valPower"></canvas></div>
       <p class="hint">Error figures compare Setup A with the fastest logged lap. Change Setup A and they update, so you can see which inputs bring the simulation closer to the real car.</p>
+    </div>
+
+    <div class="card" id="corrCard" hidden>
+      <div class="card-head"><h2>Correlation rating</h2><span id="corrOverall"></span></div>
+      <p class="sub">Grades how closely each simulated trace follows the logged one, using the ISO/TS 18571 method: a score R from 0 to 1 built from four checks. <b>Corridor</b> (40%): does the sim stay inside a band around the logged trace, full marks within 5% of the logged peak, none beyond 50%? <b>Phase</b> (20%): is it early or late along the lap? <b>Magnitude</b> (20%): are the sizes right once that shift is removed? <b>Slope</b> (20%): does it rise and fall the same way? The run's grade is its lowest channel grade, so one bad channel is never hidden.</p>
+      <div id="corrOut"></div>
+      <p class="hint">Grades: excellent above 0.94, good 0.80 to 0.94, okay 0.58 to 0.80, poor 0.58 or below. These are the cut-offs widely quoted for the 2014 edition of ISO/TS 18571; check them against the current edition before relying on them. Simplification: magnitude and slope are compared after removing one overall shift, not with the standard's time warping. Battery temperature, current and tyre channels are not rated because the log does not have them.</p>
     </div>
 
     <div class="card" id="lapsCard" hidden>

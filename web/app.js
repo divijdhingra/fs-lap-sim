@@ -2,6 +2,8 @@
 // The physics runs in Python inside a web worker (see worker.js).
 
 import { readLayouts, writeLayouts, layoutId, geometry, openBuilder, CONE } from "./builder.js";
+import { BACKENDS, CAPS, LOCAL_SERVER, probe, toRunFile, runFileCsv } from "./backends.js";
+import { rate } from "./correlation.js";
 
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -503,6 +505,24 @@ function drawValidation() {
   mk("valPower", L.p.slice(0, n), (r) => r.ch.p.slice(0, n), true);
 }
 
+// ---------- correlation rating (ISO/TS 18571 method, see correlation.js) ----------
+function drawCorrelation() {
+  const A = state.results.A, L = validation, card = $("corrCard");
+  card.hidden = !(L && A && A.track_id === "fsuk_endurance" && A.shown_lap === 2);
+  if (card.hidden) return;
+  const n = Math.min(A.ch.v.length, L.v.length);
+  const rows = [
+    ["Speed", "vCar", L.v.slice(0, n), A.ch.v.slice(0, n)],
+    ["Battery power", "PBatt", L.p.slice(0, n), A.ch.p.slice(0, n)],
+  ].map(([label, ch, log, sim]) => [label, ch, rate(log, sim)]);
+  const bar = (x) => `<span class="subbar"><i style="width:${(100 * x).toFixed(0)}%"></i></span>${fmt(x, 2)}`;
+  const worst = rows.reduce((w, r) => (r[2].R < w.R ? r[2] : w), rows[0][2]);
+  $("corrOverall").innerHTML = `Run grade <span class="grade ${worst.grade.cls}">${worst.grade.name}</span>`;
+  $("corrOut").innerHTML = `<table class="ctab"><thead><tr><th>Channel (Setup A vs fastest logged lap)</th><th>Corridor</th><th>Phase</th><th>Magnitude</th><th>Slope</th><th>R</th><th>Grade</th></tr></thead><tbody>` +
+    rows.map(([label, ch, r]) => `<tr><td>${label} <span class="delta">${ch}</span></td><td>${bar(r.Z)}</td><td>${bar(r.P)}</td><td>${bar(r.M)}</td><td>${bar(r.S)}</td><td><b>${fmt(r.R, 3)}</b></td><td><span class="grade ${r.grade.cls}">${r.grade.name}</span></td></tr>`).join("") +
+    `</tbody></table>`;
+}
+
 // ---------- grip envelope (g-g-v) ----------
 function drawGgv() {
   const res = shown(), other = state.compare ? state.results[shownKey() === "A" ? "B" : "A"] : null;
@@ -631,7 +651,7 @@ function drawSweep() {
   for (const [id, data] of [["swT", time], ["swE", energy]]) drawLineChart($(id), { n, dots: true, xlabels: true, dx: 1, xfmt: (t) => String(vals[t]), series: [{ data, colour }] });
 }
 
-function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); }
+function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); }
 
 // ---------- running the simulation ----------
 function schedule(delay = 300) { clearTimeout(runTimer); runTimer = setTimeout(runNow, delay); }
@@ -772,6 +792,45 @@ function drawPoints() {
   }
   html += `<tr><td><b>Total</b></td><td></td>${keys.map((k) => `<td></td><td><b>${fmt(tot[k], 1)}</b></td>`).join("")}<td>450</td></tr></tbody></table>`;
   $("ptsOut").innerHTML = html;
+}
+
+// ---------- points for the money ----------
+// Each upgrade is a set of changes to Setup A's car figures (added to the current value).
+// Costs are examples to be replaced with the team's own quotes.
+const UPGRADES = [
+  { name: "Carbon wheel rims", cost: 2400, note: "4 kg lighter", dcar: { mass_car: -4 } },
+  { name: "Bigger aero package", cost: 3000, note: "ClA +0.6 m², CdA +0.15 m², 2 kg heavier", dcar: { cl_a: 0.6, cd_a: 0.15, mass_car: 2 } },
+  { name: "Lower centre of gravity", cost: 1500, note: "CoG 20 mm lower (battery repack)", dcar: { cg_height: -0.02 } },
+  { name: "Stiffer anti-roll bars", cost: 400, note: "front and rear +50 N·m/deg", dcar: { arb_f: 50, arb_r: 50 } },
+];
+let costRows = null;
+const totalPoints = (runs) => EVENTS.reduce((s, ev) => s + eventPoints(ev, runs[ev.id].time, ev.best, runs[ev.id].finished), 0);
+async function runCost() {
+  const btn = $("costRun"), out = $("costOut");
+  btn.disabled = true;
+  const base = clone(state.setups.A), all = [{ name: "Setup A as it is", setup: base }].concat(UPGRADES.map((u) => {
+    const s = clone(base);
+    for (const [k, d] of Object.entries(u.dcar)) { const p = paramDef(k); s.car[k] = +Math.min(p.max, Math.max(p.min, s.car[k] + d)).toFixed(4); }
+    return { ...u, setup: s };
+  }));
+  let done = 0; const total = all.length * EVENTS.length;
+  out.innerHTML = `<p class="sub">Running ${total} event simulations…</p>`;
+  const res = await Promise.all(all.flatMap((u, i) => EVENTS.map((ev) => ask(ev.track, u.setup).then((r) => { out.innerHTML = `<p class="sub">Running event simulations: ${++done} of ${total}…</p>`; return [i, ev.id, r]; }))));
+  const runs = all.map(() => ({})); for (const [i, id, r] of res) runs[i][id] = r;
+  costRows = all.map((u, i) => ({ ...u, runs: runs[i] }));
+  btn.disabled = false; drawCost();
+}
+function drawCost() {
+  if (!costRows) return;
+  const base = costRows[0], p0 = totalPoints(base.runs);
+  const rows = costRows.slice(1).map((u, i) => {
+    const dp = totalPoints(u.runs) - p0, dt = EVENTS.map((ev) => u.runs[ev.id].time - base.runs[ev.id].time);
+    return { u, i, dp, dt, per: u.cost > 0 ? dp / (u.cost / 1000) : 0 };
+  }).sort((a, b) => b.per - a.per);
+  const top = Math.max(1e-9, ...rows.map((r) => r.per));
+  $("costOut").innerHTML = `<table class="ctab"><thead><tr><th>Upgrade</th><th>Cost, £</th>${EVENTS.map((ev) => `<th>${ev.name}, Δs</th>`).join("")}<th>Δ points</th><th>Points per £1,000</th></tr></thead><tbody>` +
+    rows.map(({ u, i, dp, dt, per }) => `<tr><td>${esc(u.name)}<br><span class="delta">${esc(u.note)}</span></td><td><input class="cost" type="number" min="0" step="50" data-i="${i}" value="${u.cost}"></td>${dt.map((d, k) => `<td>${u.runs[EVENTS[k].id].finished ? signed(d, 2) : "did not finish"}</td>`).join("")}<td>${signed(dp, 1)}</td><td><b>${fmt(per, 2)}</b><span class="vbar" style="width:${per > 0 ? Math.round(90 * per / top) : 0}px"></span></td></tr>`).join("") +
+    `</tbody></table><p class="hint">Setup A scores ${fmt(p0, 1)} of 450 dynamic points with the fastest-car times above. Negative Δs means faster. Efficiency (75 points) is not counted yet.</p>`;
 }
 
 // ---------- tracks: picker, distance, drawn layouts ----------
@@ -980,6 +1039,403 @@ function fillForm() {
   $("form").querySelectorAll("[data-key]").forEach((el) => { el.value = state.setups[state.active][el.dataset.scope][el.dataset.key]; markChanged(el); });
   $("tabA").classList.toggle("on", state.active === "A"); $("tabB").classList.toggle("on", state.active === "B");
 }
+// ---------- simulator (backend) picker, see backends.js ----------
+const engine = { id: "python", live: { python: true } };
+function drawEngines() {
+  $("engines").innerHTML = BACKENDS.map((b) => `<button class="engine${b.id === engine.id ? " on" : ""}" data-b="${b.id}" role="radio" aria-checked="${b.id === engine.id}"><b>${b.name}</b><span>${b.where}</span><span class="st${engine.live[b.id] ? " live" : ""}"><i></i>${engine.live[b.id] ? "Connected" : "Not connected"} · ${b.stage}</span></button>`).join("");
+  const b = BACKENDS.find((q) => q.id === engine.id), py = BACKENDS[0];
+  $("engineCaps").innerHTML = `<div class="caps">` + Object.entries(CAPS).map(([k, label]) =>
+    b.caps.includes(k) ? `<div>${label}</div>` : py.caps.includes(k) ? `<div class="chain">${label}: borrowed from the Python engine</div>` : `<div class="no">${label}</div>`).join("") + `</div>` +
+    (engine.live[b.id] ? (b.local ? `<p class="hint">${b.name} is connected on this PC. Use the card below to run it. The rest of the page still shows the Python engine.</p>` : "")
+      : `<p class="hint">${b.name} is not connected, so the results on this page are still from the Python engine. When its local server is running on this PC, it will be picked up here.</p>`);
+  showLocal();
+}
+
+// ---------- running a simulator on this PC (local server, see backends.js) ----------
+// The page sends the same run request to whichever local simulator is picked and
+// gets the shared run file back. Nothing here knows which sim produced it, so the
+// team's Simulink model will appear here without changing this code.
+// Views follow the agreed comparison design: linked plots sharing one cursor
+// (traces, track map coloured by any channel, g-g plot), time gained or lost
+// against a reference run, a per-corner table, a results library with a
+// reference run and overlays, a job panel, and a differences-only car compare.
+const local = { tracks: [], jobs: [], runs: [], ref: null, overlay: new Set(), view: null, cursor: null, corner: null, colourBy: "vCar" };
+const LCOL = () => ({ a: COL.A, b: COL.B, c: "#00a888", d: "#d28e05", e: "#e24d8b", f: "#9887ef", bad: css("--bad") });
+const RUNS_KEY = "fslap.localRuns.v1", RUNS_MAX = 12;
+async function localGet(path) { const r = await fetch(LOCAL_SERVER + path); if (!r.ok) throw new Error(`${r.status} ${await r.text()}`); return r.json(); }
+async function localTracks() {
+  try {
+    const d = await localGet("/matlab/describe");
+    // the lap a run will use: the newest "fastest lap" solve for each track (runs arrive newest first)
+    const pick = new Map();
+    for (const r of d.stored_runs || []) if (!pick.has(r.track) && r.objective === "fastest") pick.set(r.track, r.lap_time_s);
+    local.tracks = [...pick].map(([id, t]) => ({ id, t })).sort((a, b) => a.id.localeCompare(b.id));
+    local.car = d.car || ""; local.matlab = d.matlab || {};
+  } catch { local.tracks = []; }
+}
+function loadRuns() {
+  try { const s = JSON.parse(localStorage.getItem(RUNS_KEY) || "{}"); local.runs = s.runs || []; local.ref = s.ref || null; } catch { local.runs = []; }
+  local.view = local.runs.length ? local.runs[0].id : null;
+}
+function saveRuns() {
+  for (;;) {
+    try { localStorage.setItem(RUNS_KEY, JSON.stringify({ runs: local.runs, ref: local.ref })); return; }
+    catch { if (local.runs.length <= 1) return; local.runs.pop(); }      // browser storage full: drop the oldest
+  }
+}
+const runById = (id) => local.runs.find((r) => r.id === id);
+const shownRun = () => runById(local.view);
+const isChain = (rf) => rf && "rSoC" in rf.channels;
+function runLabel(r) {
+  const rf = r.rf, laps = (rf.laps || []).length;
+  return `${rf.header.track}${laps > 1 ? `, ${laps} laps` : ""} · ${r.backendName}`;
+}
+
+function showLocal() {
+  const b = BACKENDS.find((q) => q.id === engine.id);
+  const on = !!(b && b.local && engine.live[b.id]);
+  $("localCard").hidden = !on;
+  if (!on) return;
+  const chain = b.caps.includes("energy");
+  $("localTitle").textContent = `Run on this PC: ${b.name}`;
+  $("localIntro").textContent = (chain
+    ? "Takes the team sim's fastest lap and drives it, lap after lap, through the Python battery, heat and tyre models. Charge, temperatures and tyre wear carry from lap to lap."
+    : "Shows the team sim's fastest lap as it stored it: speed, racing line and power. Its energy has no drivetrain losses and it has no battery or heat model; pick the combined simulator for those.")
+    + ` Car: ${local.car || "from the team sim"}. ${local.matlab && local.matlab.status === "ready" ? "MATLAB is ready for new solves." : "MATLAB is not running on this PC, so the laps the team sim has already solved are used."}`;
+  document.querySelector(".chain-only").hidden = !chain;
+  const cur = $("lTrack").value;
+  $("lTrack").innerHTML = local.tracks.map((t) => `<option value="${esc(t.id)}">${esc(t.id)} (${t.t.toFixed(2)} s)</option>`).join("") || "<option>No stored laps found</option>";
+  if (cur && local.tracks.some((t) => t.id === cur)) $("lTrack").value = cur;
+  const c = state.schema ? state.setups.A : null;
+  if (c && !$("lBatt").value) {
+    $("lBatt").value = c.car.batt_kwh; $("lSoc").value = c.cond.soc_start; $("lCap").value = c.cond.power_cap;
+    $("lEff").value = c.car.drive_eff; $("lAir").value = c.cond.air_temp;
+  }
+  $("lLaps").disabled = !chain; $("lEndu").hidden = !chain;
+  drawLocal();
+}
+
+// ---- jobs: every run goes to the local server as a background job ----
+async function localRun() {
+  const b = BACKENDS.find((q) => q.id === engine.id);
+  const chain = b.caps.includes("energy");
+  const req = { track: $("lTrack").value, laps: chain ? +$("lLaps").value || 1 : 1 };
+  if (chain) {
+    req.car = { batt_kwh: +$("lBatt").value, drive_eff: +$("lEff").value };
+    req.cond = { soc_start: +$("lSoc").value, power_cap: +$("lCap").value, air_temp: +$("lAir").value };
+  }
+  const job = { id: null, backend: b.id, backendName: b.name, req, state: "sending", error: "", started: new Date() };
+  local.jobs.unshift(job); drawJobs();
+  try {
+    const r = await fetch(`${LOCAL_SERVER}/${b.id}/run`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) });
+    if (!r.ok) throw new Error(await r.text());
+    job.id = (await r.json()).job; job.state = "queued"; drawJobs();
+    pollJob(job);
+  } catch (err) { job.state = "failed"; job.error = `Could not start: ${err.message}`; drawJobs(); }
+}
+async function pollJob(job) {
+  try {
+    const j = await localGet(`/jobs/${job.id}`);
+    job.state = j.state; job.error = j.error || "";
+    if (j.state === "queued" || j.state === "running") { drawJobs(); setTimeout(() => pollJob(job), 400); return; }
+    if (j.state === "done") {
+      const run = { id: job.id, backend: job.backend, backendName: job.backendName, created: new Date().toISOString(), rf: j.result };
+      local.runs.unshift(run); local.runs = local.runs.slice(0, RUNS_MAX);
+      if (!local.ref || !runById(local.ref)) local.ref = run.id;
+      local.view = run.id; local.cursor = null; local.corner = null;
+      saveRuns(); drawLocal();
+    }
+    drawJobs();
+  } catch (err) { job.state = "failed"; job.error = `Lost contact with the local server: ${err.message}`; drawJobs(); }
+}
+function drawJobs() {
+  const el = $("lJobs"); if (!el) return;
+  const busy = local.jobs.some((j) => ["sending", "queued", "running"].includes(j.state));
+  $("localState").textContent = busy ? "Running…" : local.jobs[0] ? `Last job: ${local.jobs[0].state}` : "";
+  $("localState").classList.toggle("bad", !busy && local.jobs[0] && local.jobs[0].state === "failed");
+  el.innerHTML = local.jobs.length ? `<h3 class="lsub">Jobs</h3><div class="jobs">` + local.jobs.slice(0, 8).map((j, i) =>
+    `<div class="job ${j.state}"><span class="dot"></span><b>${esc(j.req.track)}${j.req.laps > 1 ? `, ${j.req.laps} laps` : ""}</b><span>${esc(j.backendName)}</span><span>${j.started.toLocaleTimeString()}</span><span class="jst">${j.state}${j.error ? ": " + esc(j.error) : ""}</span>${["queued", "running"].includes(j.state) ? `<button class="ghost" data-cancel="${i}">Cancel</button>` : ""}</div>`).join("") + `</div>` : "";
+}
+
+// ---- helpers for comparing runs along the lap ----
+function resampleTo(arr, n) {                // by share of lap distance, so laps of slightly different length line up
+  const m = arr.length, out = new Array(n);
+  for (let i = 0; i < n; i++) { const x = (i / n) * m, j = Math.floor(x), f = x - j, a = arr[j % m], b = arr[(j + 1) % m]; out[i] = a == null || b == null ? NaN : a + (b - a) * f; }
+  return out;
+}
+function cumTime(v, ds) { const t = [0]; for (let i = 1; i < v.length; i++) t.push(t[i - 1] + ds / Math.max(0.5, 0.5 * (v[i] + v[i - 1]))); return t; }
+let loggedCache = null;
+function loggedLap(rf, n) {
+  // The fastest logged FS UK 2025 lap, lined up with this lap. The two start lines differ,
+  // so the logged trace is shifted round the lap to where it best matches this speed trace.
+  if (!validation || !/fsuk/i.test(rf.header.track) || /autox/i.test(rf.header.track)) return null;
+  const key = rf.header.track + n;
+  if (loggedCache && loggedCache.key === key) return loggedCache;
+  const v = resampleTo(validation.v, n), ref = rf.channels.vCar;
+  const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length, mv = mean(v), mr = mean(ref);
+  let best = 0, bestC = -Infinity;
+  for (let k = 0; k < n; k += 2) { let c = 0; for (let i = 0; i < n; i += 3) c += (v[(i + k) % n] - mv) * (ref[i] - mr); if (c > bestC) { bestC = c; best = k; } }
+  const vs = v.map((_, i) => v[(i + best) % n]);
+  loggedCache = { key, v: vs, t: cumTime(vs, rf.channels.sLap[1] - rf.channels.sLap[0]), shift: best };
+  return loggedCache;
+}
+function findCorners(rf) {
+  // a corner is a stretch where the racing line bends tighter than a 60 m radius
+  const k = rf.channels.cRaceLine; if (!k) return [];
+  const ds = rf.channels.sLap[1] - rf.channels.sLap[0], n = k.length, on = k.map((x) => Math.abs(x) > 1 / 60);
+  const segs = [];
+  for (let i = 0; i < n; i++) if (on[i] && (i === 0 || !on[i - 1])) { let j = i; while (j + 1 < n && on[j + 1]) j++; segs.push([i, j]); }
+  const merged = [];
+  for (const s of segs) { const last = merged[merged.length - 1]; if (last && (s[0] - last[1]) * ds < 6) last[1] = s[1]; else merged.push([...s]); }
+  return merged.filter(([a, b]) => (b - a) * ds >= 4).map(([a, b], i) => ({ n: i + 1, a, b, dir: k.slice(a, b + 1).reduce((s, x) => s + x, 0) > 0 ? "L" : "R" }));
+}
+
+// ---- drawing ----
+const MAP_CHANNELS = [
+  ["vCar", "Speed", "km/h", (x) => x * 3.6, SEQ], ["PBatt", "Battery power", "kW", (x) => x / 1000, DIV], ["rGripUsedF", "Front grip used", "%", (x) => 100 * x, SEQ],
+  ["rGripUsedR", "Rear grip used", "%", (x) => 100 * x, SEQ], ["gLat", "Cornering", "g", (x) => Math.abs(x) / 9.81, SEQ], ["gLong", "Braking / accelerating", "g", (x) => x / 9.81, DIV],
+  ["TTyreR", "Rear tyre temperature", "°C", (x) => x, SEQ], ["TMotor", "Motor temperature", "°C", (x) => x, SEQ], ["dtPython", "Time lost by the Python lap", "s", (x) => x, DIV],
+];
+function drawLocal() {
+  const out = $("localOut"); if (!out) return;
+  drawJobs();
+  const run = shownRun();
+  if (!run) { out.innerHTML = `<p class="hint">No runs yet. Pick a track and press Run.</p>`; drawLibrary(); return; }
+  const rf = run.rf, C = LCOL(), ch = rf.channels, sc = rf.scalars, laps = rf.laps || [], chain = isChain(rf);
+  const kp = chain ? [
+    [fmtTime(sc.tbresim_lap_time_s) + " s", "Team sim lap time"],
+    [fmtTime(sc.python_own_lap_time_s) + " s", "Python's own lap on the same line"],
+    [`${sc.laps_done}${sc.finished ? "" : " (battery empty)"}`, "Laps completed"],
+    [fmt(sc.energy_kwh, 2) + " kWh", "Energy used"],
+    [fmt(sc.soc_end_pct, 1) + " %", "Charge left"],
+    [laps[0] && laps[0].shortfall_peak_w ? `${fmt(laps[0].shortfall_peak_w / 1000, 1)} kW` : "None", "Lap 1 asks for more than the limit by"],
+    [sc.first_derated_lap ? `Lap ${sc.first_derated_lap}` : "None", "Power first cut back (low or hot battery)"],
+    [`${fmt(sc.batt_temp_peak_c, 0)} / ${fmt(sc.motor_temp_peak_c, 0)} °C`, "Peak battery / motor temperature"],
+  ] : [
+    [fmtTime(sc.lap_time_s) + " s", "Lap time"], [fmt(sc.length_m, 0) + " m", "Lap length (racing line)"],
+    [fmt(sc.energy_kwh.net, 3) + " kWh", "Energy per lap (no drivetrain losses)"],
+  ];
+  const opts = MAP_CHANNELS.filter(([k]) => k === "dtPython" ? "tLapPython" in ch : k in ch);
+  if (!opts.some(([k]) => k === local.colourBy)) local.colourBy = "vCar";
+  out.innerHTML = `<p class="lnow">Showing: <b>${esc(runLabel(run))}</b>${local.ref === run.id ? " (reference)" : ""}</p>
+    <div class="local-kpis">${kp.map(([v, t]) => `<div><b>${v}</b><span>${t}</span></div>`).join("")}</div>
+    <div class="lviews">
+      <div class="lpanel"><div class="ct"><span>Track map, coloured by</span> <select id="lColour">${opts.map(([k, t]) => `<option value="${k}"${k === local.colourBy ? " selected" : ""}>${t}</option>`).join("")}</select><em id="lMapRead"></em></div><canvas id="lMap"></canvas><div id="lMapKey" class="lmapkey"></div></div>
+      <div class="lpanel"><div class="ct"><span>Grip used: g-g plot</span><em id="lGgRead"></em></div><canvas id="lGg"></canvas></div>
+    </div>
+    <div id="lLapCharts"></div>
+    <h3 class="lsub">Corners</h3><div id="lCorners"></div>
+    ${chain && laps.length > 1 ? `<h3 class="lsub">Lap by lap</h3><div id="lEnduCharts"></div><div id="lLapTable"></div>` : ""}
+    <p class="local-notes">${(rf.header.notes || []).map(esc).join(" ")} ${loggedLap(rf, ch.vCar.length) ? "The logged lap is the fastest lap of the FS UK 2025 endurance stint (probably a different car), shifted round the lap to line up with this one." : ""} <a href="${LOCAL_SERVER}/jobs/${run.id}.csv" download>Download this run (CSV)</a></p>`;
+  $("lColour").onchange = (e) => { local.colourBy = e.target.value; drawLocalCharts(); };
+  for (const id of ["lMap", "lGg"]) {
+    const cv = $(id);
+    cv.addEventListener("mousemove", (e) => { const i = cv._pick && cv._pick(e); if (i != null) { local.cursor = i; drawLocalCharts(); } });
+    cv.addEventListener("mouseleave", () => { local.cursor = null; drawLocalCharts(); });
+  }
+  if (chain && laps.length > 1) drawLapTable(rf);
+  drawCornerTable();
+  drawLibrary();
+  drawLocalCharts();
+}
+function lapSeries(run) {
+  // every line drawn along the lap, on the shown run's distance grid
+  const rf = run.rf, ch = rf.channels, n = ch.vCar.length, C = LCOL(), out = [];
+  const nm = isChain(rf) ? "Team sim lap" : "Team sim";
+  out.push({ name: nm, v: ch.vCar, t: ch.tLap, colour: C.a });
+  if (ch.vCarPython) out.push({ name: "Python's own lap", v: ch.vCarPython, t: ch.tLapPython, colour: C.b });
+  const lg = loggedLap(rf, n);
+  if (lg) out.push({ name: "Logged lap (FS UK 2025)", v: lg.v, t: lg.t, colour: C.c });
+  const extra = [C.f, C.e, C.d];
+  [...local.overlay].filter((id) => id !== run.id && runById(id)).slice(0, 3).forEach((id, i) => {
+    const o = runById(id).rf.channels;
+    out.push({ name: runLabel(runById(id)), v: resampleTo(o.vCar, n), t: resampleTo(o.tLap, n), colour: extra[i] });
+  });
+  return out;
+}
+function drawLocalCharts() {
+  const run = shownRun(); if (!run || $("localCard").hidden || !$("lLapCharts")) return;
+  const rf = run.rf, C = LCOL(), ch = rf.channels, n = ch.vCar.length, ds = ch.sLap[1] - ch.sLap[0];
+  const chain = isChain(rf), kW = (a) => a.map((x) => x / 1000);
+  const corners = findCorners(rf), bands = corners.map((c) => ({ a: c.a, b: c.b, on: c.n === local.corner }));
+  const lines = lapSeries(run);
+  // reference for time gained or lost: the reference run if it is a different run, otherwise the team sim lap
+  const refRun = local.ref && local.ref !== run.id && runById(local.ref);
+  const baseT = refRun ? resampleTo(refRun.rf.channels.tLap, n) : ch.tLap;
+  const baseName = refRun ? runLabel(refRun) : lines[0].name;
+  const deltas = (refRun ? lines : lines.slice(1)).map((l) => ({ name: l.name, colour: l.colour, data: l.t.map((t, i) => t - baseT[i]) }));
+  const defs = [{ key: "v", title: "Speed along the lap, km/h", unit: "km/h", d: 1, series: lines.map((l) => ({ data: l.v.map(kmh), colour: l.colour })), keys: lines.map((l) => l.name) }];
+  if (deltas.length) defs.push({ key: "dt", title: `Time gained or lost against ${baseName}, s (above zero = slower)`, unit: "s", d: 2, zero: true,
+    series: deltas.map((x) => ({ data: x.data, colour: x.colour })), keys: deltas.map((x) => x.name) });
+  defs.push({ key: "p", title: chain ? `Battery power, lap ${rf.scalars.shown_lap}, kW` : "Power at the wheels, kW", unit: "kW", d: 1, zero: true,
+    series: chain ? [{ data: kW(ch.PBatt), colour: C.a }, { data: kW(ch.PBattTBReSim), colour: C.b }, { data: kW(ch.PBattAvail), colour: C.c }] : [{ data: kW(ch.PBatt), colour: C.a }],
+    keys: chain ? ["Python model, with drivetrain losses", "Team sim, no drivetrain losses", "Most the battery can give"] : null });
+  if (ch.rGripUsedF) defs.push({ key: "g", title: "Share of tyre grip in use, % (100 = at the limit)", unit: "%", d: 0,
+    series: [{ data: ch.rGripUsedF.map((x) => 100 * x), colour: C.a }, { data: ch.rGripUsedR.map((x) => 100 * x), colour: C.b }], keys: ["Front tyres", "Rear tyres"] });
+  if (chain) defs.push({ key: "t", title: "Temperatures through the lap, °C", unit: "°C", d: 1,
+    series: [{ data: ch.TBatt, colour: C.a }, { data: ch.TMotor, colour: C.b }, { data: ch.TTyreR, colour: C.c }], keys: ["Battery", "Motors", "Rear tyres"] });
+  const host = $("lLapCharts");
+  host.querySelectorAll(".chart").forEach((el) => { if (!defs.some((c) => c.key === el.dataset.id)) el.remove(); });
+  defs.forEach((c, idx) => {
+    const el = chartBlock(host, c.key, c.title), cv = el.querySelector("canvas");
+    chartKeys(el, c);
+    drawLineChart(cv, { n, series: c.series, bands, cursor: local.cursor, zero: c.zero, xlabels: idx === defs.length - 1, dx: ds });
+    const i = local.cursor;
+    el.querySelector("em").textContent = i == null || i >= n ? "" : `${fmt(i * ds, 0)} m:  ` + c.series.map((s) => fmt(s.data[i], c.d)).join("   ") + ` ${c.unit}`;
+    if (!cv._wired) {
+      cv._wired = true;
+      cv.addEventListener("mousemove", (e) => { const j = cv._idx(e.clientX); local.cursor = j >= 0 && j < n ? j : null; drawLocalCharts(); });
+      cv.addEventListener("mouseleave", () => { local.cursor = null; drawLocalCharts(); });
+      cv.addEventListener("click", (e) => { const j = cv._idx(e.clientX), cc = findCorners(shownRun().rf).find((q) => j >= q.a && j <= q.b); if (cc) { local.corner = cc.n; drawCornerTable(); drawLocalCharts(); } });
+    }
+  });
+  drawLocalMap(rf, corners, lines);
+  drawGg(rf);
+  const eh = $("lEnduCharts"), laps = rf.laps || [];
+  if (!eh || laps.length < 2) return;
+  const lapDefs = [
+    { key: "soc", title: "Charge left at the end of each lap (x axis: lap number), %", series: [{ data: laps.map((r) => r.soc_end_pct), colour: C.a }] },
+    { key: "avail", title: "Most battery power available, kW", series: [{ data: laps.map((r) => r.p_avail_w / 1000), colour: C.c }] },
+    { key: "temps", title: "Temperatures at the end of each lap, °C", keys: ["Battery", "Motors", "Rear tyres"], series: [{ data: laps.map((r) => r.batt_temp_c), colour: C.a }, { data: laps.map((r) => r.motor_temp_c), colour: C.b }, { data: laps.map((r) => r.tyre_temp_r_c), colour: C.c }] },
+  ];
+  lapDefs.forEach((c, idx) => {
+    const el = chartBlock(eh, c.key, c.title), cv = el.querySelector("canvas");
+    chartKeys(el, c);
+    drawLineChart(cv, { n: laps.length, series: c.series, dots: true, xlabels: idx === lapDefs.length - 1, dx: 1, xfmt: (t) => String(t + 1) });
+  });
+}
+function chartKeys(el, c) {
+  let k = el.querySelector(".local-legend");
+  if (!c.keys) { if (k) k.remove(); return; }
+  if (!k) { k = document.createElement("div"); el.insertBefore(k, el.querySelector("canvas")); }
+  k.className = "local-legend";
+  k.innerHTML = c.keys.map((t, i) => `<span><i style="background:${c.series[i].colour}"></i>${esc(t)}</span>`).join("");
+}
+function drawLocalMap(rf, corners, lines) {
+  const cv = $("lMap"); if (!cv) return;
+  const { ctx, w, h } = setupCanvas(cv), ch = rf.channels, x = ch.xCar, y = ch.yCar, n = x.length;
+  const pad = 18, xs = Math.min(...x), xe = Math.max(...x), ys = Math.min(...y), ye = Math.max(...y);
+  const s = Math.min((w - 2 * pad) / (xe - xs || 1), (h - 2 * pad) / (ye - ys || 1));
+  const ox = (w - s * (xe - xs)) / 2, oy = (h - s * (ye - ys)) / 2;
+  const P = (i) => [ox + (x[i] - xs) * s, h - (oy + (y[i] - ys) * s)];
+  const def = MAP_CHANNELS.find((m) => m[0] === local.colourBy);
+  let vals = local.colourBy === "dtPython" ? ch.tLapPython.map((t, i) => t - ch.tLap[i]) : ch[local.colourBy];
+  vals = vals.map((v) => (v == null ? NaN : def[3](v)));
+  if (local.colourBy === "dtPython") { const d = vals.map((v, i) => (i ? v - vals[i - 1] : 0) / (rf.channels.sLap[1] - rf.channels.sLap[0])); vals = d; }   // time lost per metre, so the map shows WHERE it is lost
+  const fin = vals.filter((v) => isFinite(v));
+  let lo = Math.min(...fin), hi = Math.max(...fin);
+  if (def[4] === DIV) { const m = Math.max(Math.abs(lo), Math.abs(hi)) || 1; lo = -m; hi = m; }
+  ctx.lineWidth = 5; ctx.lineCap = "round";
+  for (let i = 0; i < n; i++) {
+    const [ax, ay] = P(i), [bx, by] = P((i + 1) % n);
+    ctx.strokeStyle = isFinite(vals[i]) ? ramp(def[4], (vals[i] - lo) / (hi - lo || 1)) : "#444";
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+  }
+  ctx.font = "600 11px Inter, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (const c of corners) {
+    const m = Math.round((c.a + c.b) / 2), [px, py] = P(m), [qx, qy] = P(Math.min(n - 1, m + 2));
+    const nx = -(qy - py), ny = qx - px, L = Math.hypot(nx, ny) || 1, side = c.dir === "L" ? -1 : 1;
+    const tx = px + side * 15 * nx / L, ty = py + side * 15 * ny / L;
+    ctx.fillStyle = c.n === local.corner ? COL.ink : COL.ink3; ctx.fillText(String(c.n), tx, ty);
+  }
+  const [sx, sy] = P(0); ctx.fillStyle = COL.ink; ctx.fillRect(sx - 1.5, sy - 7, 3, 14);
+  if (local.cursor != null) { const [cx, cy] = P(local.cursor); ctx.beginPath(); ctx.arc(cx, cy, 6, 0, 7); ctx.fillStyle = COL.surface; ctx.fill(); ctx.beginPath(); ctx.arc(cx, cy, 4, 0, 7); ctx.fillStyle = COL.ink; ctx.fill(); }
+  $("lMapKey").innerHTML = `<span style="background:linear-gradient(90deg,${def[4].join(",")})"></span>${fmt(lo, 1)} to ${fmt(hi, 1)} ${local.colourBy === "dtPython" ? "s per m (time lost per metre; above 0 = Python slower)" : def[2]}`;
+  const i = local.cursor;
+  $("lMapRead").textContent = i == null ? "" : `${fmt(i * (ch.sLap[1] - ch.sLap[0]), 0)} m: ${fmt(vals[i], 2)}`;
+  cv._pick = (e) => { const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top; let best = null, bd = 400; for (let j = 0; j < n; j += 2) { const [px, py] = P(j), d = (px - mx) ** 2 + (py - my) ** 2; if (d < bd) { bd = d; best = j; } } return best; };
+}
+function drawGg(rf) {
+  const cv = $("lGg"); if (!cv) return;
+  const { ctx, w, h } = setupCanvas(cv), ch = rf.channels, ax = ch.gLat.map((x) => x / 9.81), ay = ch.gLong.map((x) => x / 9.81), n = ax.length;
+  const m = Math.ceil(Math.max(...ax.map(Math.abs), ...ay.map(Math.abs)) * 2) / 2 || 1;
+  const cx = w / 2, cy = h / 2, s = Math.min(w, h) / 2 / m * 0.9;
+  ctx.strokeStyle = "#262826"; ctx.lineWidth = 1; ctx.font = "10.5px Inter, system-ui, sans-serif"; ctx.fillStyle = COL.ink3; ctx.textAlign = "left"; ctx.textBaseline = "bottom";
+  for (let r = 0.5; r <= m + 1e-9; r += 0.5) { ctx.beginPath(); ctx.arc(cx, cy, r * s, 0, 7); ctx.stroke(); ctx.fillText(`${r} g`, cx + r * s * 0.71 + 2, cy - r * s * 0.71); }
+  ctx.beginPath(); ctx.moveTo(cx - m * s, cy); ctx.lineTo(cx + m * s, cy); ctx.moveTo(cx, cy - m * s); ctx.lineTo(cx, cy + m * s); ctx.stroke();
+  ctx.textAlign = "center"; ctx.fillText("accelerating", cx, cy - m * s - 2); ctx.textBaseline = "top"; ctx.fillText("braking", cx, cy + m * s + 2);
+  ctx.fillStyle = COL.A; ctx.globalAlpha = 0.55;
+  for (let i = 0; i < n; i++) { ctx.beginPath(); ctx.arc(cx + ax[i] * s, cy - ay[i] * s, 1.8, 0, 7); ctx.fill(); }
+  ctx.globalAlpha = 1;
+  const i = local.cursor;
+  if (i != null) { ctx.beginPath(); ctx.arc(cx + ax[i] * s, cy - ay[i] * s, 6, 0, 7); ctx.fillStyle = COL.surface; ctx.fill(); ctx.beginPath(); ctx.arc(cx + ax[i] * s, cy - ay[i] * s, 4, 0, 7); ctx.fillStyle = COL.ink; ctx.fill(); }
+  $("lGgRead").textContent = i == null ? "Team sim lap: cornering (sideways) against braking and accelerating" : `${fmt(ax[i], 2)} g sideways, ${fmt(ay[i], 2)} g along`;
+  cv._pick = (e) => { const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top; let best = null, bd = 200; for (let j = 0; j < n; j++) { const d = (cx + ax[j] * s - mx) ** 2 + (cy - ay[j] * s - my) ** 2; if (d < bd) { bd = d; best = j; } } return best; };
+}
+function drawCornerTable() {
+  const el = $("lCorners"), run = shownRun(); if (!el || !run) return;
+  const rf = run.rf, corners = findCorners(rf), lines = lapSeries(run).slice(0, 3);
+  if (!corners.length) { el.innerHTML = `<p class="hint">This run has no racing-line curvature, so corners cannot be found.</p>`; return; }
+  const k = (v) => fmt(v * 3.6, 0);
+  el.innerHTML = `<table class="local-table corner-table"><tr><th>Corner</th>${lines.map((l) => `<th colspan="3"><i class="sw" style="background:${l.colour}"></i>${esc(l.name)}: entry / slowest / exit, km/h</th>`).join("")}${lines.slice(1).map((l) => `<th>${esc(l.name)}: time vs ${esc(lines[0].name)}, s</th>`).join("")}</tr>` +
+    corners.map((c) => `<tr data-c="${c.n}" class="${c.n === local.corner ? "lsel" : ""}"><td>${c.n} (${c.dir === "L" ? "left" : "right"})</td>` +
+      lines.map((l) => { const seg = l.v.slice(c.a, c.b + 1).filter(isFinite); return `<td>${k(l.v[c.a])}</td><td>${seg.length ? k(Math.min(...seg)) : "–"}</td><td>${k(l.v[c.b])}</td>`; }).join("") +
+      lines.slice(1).map((l) => { const d = (l.t[c.b] - l.t[c.a]) - (lines[0].t[c.b] - lines[0].t[c.a]); return `<td class="${d > 0.02 ? "slow" : d < -0.02 ? "fast" : ""}">${signed(d, 2)}</td>`; }).join("") + `</tr>`).join("") + `</table>
+    <p class="hint">A corner is any stretch where the racing line bends tighter than a 60 m radius. Click a row (or a corner on a trace) to highlight it everywhere.</p>`;
+  el.onclick = (e) => { const tr = e.target.closest("tr[data-c]"); if (tr) { local.corner = +tr.dataset.c === local.corner ? null : +tr.dataset.c; drawCornerTable(); drawLocalCharts(); } };
+}
+function drawLapTable(rf) {
+  const laps = rf.laps;
+  $("lLapTable").innerHTML = `<table class="local-table"><tr><th>Lap</th><th>Charge left, %</th><th>Energy, kWh</th><th>Power available, kW</th><th>Over by, kW</th><th>Over for, m</th><th>Battery, °C</th><th>Motor, °C</th><th>Rear tyres, °C</th><th>Rear wear, %</th></tr>` +
+    laps.map((r) => `<tr class="${r.shortfall_peak_w > laps[0].shortfall_peak_w + 500 ? "over" : ""}"><td>${r.lap}</td><td>${fmt(r.soc_end_pct, 1)}</td><td>${fmt(r.energy_kwh, 3)}</td><td>${fmt(r.p_avail_w / 1000, 1)}</td><td>${r.shortfall_peak_w ? fmt(r.shortfall_peak_w / 1000, 1) : "–"}</td><td>${r.shortfall_m ? fmt(r.shortfall_m, 0) : "–"}</td><td>${fmt(r.batt_temp_c, 1)}</td><td>${fmt(r.motor_temp_c, 1)}</td><td>${fmt(r.tyre_temp_r_c, 1)}</td><td>${fmt(r.wear_r_pct, 2)}</td></tr>`).join("") +
+    `</table><p class="hint">Red rows: the lap needs more power than lap 1 did, because the battery is low or hot and the power has been cut back.</p>`;
+}
+function flatInputs(rf) {
+  const i = rf.header.inputs || {}, out = { Track: rf.header.track, Simulator: rf.header.backend, Laps: (i.laps || (i.request || {}).laps || 1) };
+  for (const scope of ["car", "cond"]) for (const [k, v] of Object.entries(i[scope] || (i.request || {})[scope] || {})) {
+    const p = state.schema && state.schema.groups[scope === "car" ? "car" : "cond"];
+    const def = scope === "car" ? (p || []).flatMap((g) => g.params).find((q) => q.key === k) : p && p.params.find((q) => q.key === k);
+    out[def ? `${def.label}${def.unit ? ", " + def.unit : ""}` : k] = v;
+  }
+  return out;
+}
+function drawLibrary() {
+  const el = $("lLibrary"); if (!el) return;
+  if (!local.runs.length) { el.innerHTML = ""; return; }
+  const ref = runById(local.ref), shown = shownRun();
+  let html = `<h3 class="lsub">Results library <small>(saved in this browser, newest first, up to ${RUNS_MAX})</small></h3><table class="local-table lib"><tr><th>Show</th><th>Reference</th><th>Overlay</th><th>Run</th><th>Lap time, s</th><th>Energy, kWh</th><th>When</th><th></th></tr>` +
+    local.runs.map((r) => { const sc = r.rf.scalars, lt = sc.tbresim_lap_time_s ?? sc.lap_time_s, en = typeof sc.energy_kwh === "number" ? sc.energy_kwh : sc.energy_kwh && sc.energy_kwh.net;
+      return `<tr class="${r.id === local.view ? "lsel" : ""}"><td><input type="radio" name="lview" data-view="${r.id}"${r.id === local.view ? " checked" : ""}></td><td><input type="radio" name="lref" data-ref="${r.id}"${r.id === local.ref ? " checked" : ""}></td><td><input type="checkbox" data-ov="${r.id}"${local.overlay.has(r.id) ? " checked" : ""}${r.id === local.view ? " disabled" : ""}></td><td>${esc(runLabel(r))}</td><td>${fmt(lt, 2)}</td><td>${fmt(en, 3)}</td><td>${new Date(r.created).toLocaleString()}</td><td><button class="ghost" data-del="${r.id}">Delete</button></td></tr>`; }).join("") + `</table>`;
+  if (ref && shown && ref.id !== shown.id) {
+    const a = flatInputs(ref.rf), b = flatInputs(shown.rf), keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
+    html += `<h3 class="lsub">What is different: reference vs shown run</h3>` + (keys.length ? `<table class="local-table diff"><tr><th>Setting</th><th>Reference</th><th>Shown</th></tr>${keys.map((k) => `<tr><td>${esc(k)}</td><td>${esc(a[k] ?? "–")}</td><td>${esc(b[k] ?? "–")}</td></tr>`).join("")}</table>` : `<p class="hint">Same settings.</p>`);
+  }
+  el.innerHTML = html;
+  el.onchange = (e) => {
+    const t = e.target;
+    if (t.dataset.view) { local.view = t.dataset.view; local.overlay.delete(local.view); local.cursor = null; local.corner = null; drawLocal(); }
+    else if (t.dataset.ref) { local.ref = t.dataset.ref; saveRuns(); drawLocal(); }
+    else if (t.dataset.ov) { t.checked ? local.overlay.add(t.dataset.ov) : local.overlay.delete(t.dataset.ov); drawCornerTable(); drawLocalCharts(); }
+  };
+  el.onclick = (e) => {
+    const id = e.target.dataset && e.target.dataset.del; if (!id) return;
+    local.runs = local.runs.filter((r) => r.id !== id); local.overlay.delete(id);
+    if (local.ref === id) local.ref = local.runs[0] ? local.runs[0].id : null;
+    if (local.view === id) local.view = local.runs[0] ? local.runs[0].id : null;
+    saveRuns(); drawLocal();
+  };
+}
+async function initEngines() {
+  drawEngines();
+  for (const b of BACKENDS) engine.live[b.id] = await probe(b);
+  loadRuns();
+  if (engine.live.matlab || engine.live.chain) await localTracks();
+  drawEngines();
+  $("lRun").onclick = () => localRun();
+  $("lJobs").onclick = (e) => { const i = e.target.dataset && e.target.dataset.cancel; const j = i != null && local.jobs[+i]; if (j && j.id) fetch(`${LOCAL_SERVER}/jobs/${j.id}/cancel`, { method: "POST" }); };
+  $("lEndu").onclick = async () => {
+    try { const d = await localGet("/chain/track_length?track=" + encodeURIComponent($("lTrack").value)); $("lLaps").value = Math.ceil(22000 / d.length_m); }
+    catch (err) { $("localState").textContent = "Could not read the track length: " + err.message; $("localState").classList.add("bad"); }
+  };
+  $("engines").onclick = (e) => { const el = e.target.closest("[data-b]"); if (el) { engine.id = el.dataset.b; drawEngines(); } };
+  $("runFileBtn").onclick = () => {
+    const A = state.results.A; if (!A) return;
+    const rf = toRunFile(A, { backend: "python (in-page engine)", car: state.setups.A.car, cond: state.setups.A.cond });
+    const url = URL.createObjectURL(new Blob([runFileCsv(rf)], { type: "text/csv" }));
+    const a = document.createElement("a"); a.href = url; a.download = `run-${A.track_id}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+}
+
 function wire() {
   $("preset").onchange = (e) => {
     const p = state.schema.presets.find((q) => q.id === e.target.value); if (!p) return;
@@ -988,8 +1444,10 @@ function wire() {
     fillForm(); runNow();
   };
   $("optRun").onclick = () => optimise().catch((err) => { $("optOut").textContent = "Optimiser stopped: " + err.message; $("optRun").disabled = false; });
+  $("costRun").onclick = () => runCost().catch((err) => { $("costOut").textContent = "Could not calculate: " + err.message; $("costRun").disabled = false; });
+  $("costOut").addEventListener("change", (e) => { const u = costRows && costRows[+e.target.dataset.i + 1]; if (u && +e.target.value >= 0) { u.cost = +e.target.value; UPGRADES[+e.target.dataset.i].cost = u.cost; drawCost(); } });
   $("ptsRun").onclick = () => runPoints().catch((err) => { $("ptsOut").textContent = "Could not calculate: " + err.message; $("ptsRun").disabled = false; });
-  $("ptsOut").addEventListener("change", (e) => { const ev = EVENTS.find((q) => q.id === e.target.dataset.ev); if (ev && +e.target.value > 0) { ev.best = +e.target.value; drawPoints(); } });
+  $("ptsOut").addEventListener("change", (e) => { const ev = EVENTS.find((q) => q.id === e.target.dataset.ev); if (ev && +e.target.value > 0) { ev.best = +e.target.value; drawPoints(); drawCost(); } });
   $("tabA").onclick = () => { state.active = "A"; fillForm(); renderAll(); };
   $("tabB").onclick = () => { state.active = "B"; fillForm(); if (!state.compare) { state.compare = true; $("compare").checked = true; runNow(); } else renderAll(); };
   $("compare").onchange = (e) => { state.compare = e.target.checked; if (!state.compare) { state.active = "A"; fillForm(); } runNow(); };
@@ -1004,10 +1462,10 @@ function wire() {
   map.addEventListener("mouseleave", () => setCursor(null));
   map.addEventListener("click", (e) => mapPointer(e, true));
   $("ctable").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-n]"); if (tr) selectCorner(+tr.dataset.n); });
-  window.addEventListener("resize", () => { drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); });
+  window.addEventListener("resize", () => { drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
 }
 
-wire(); wirePicker();
+wire(); wirePicker(); initEngines();
 // One engine per setup, so A and B are simulated side by side rather than in turn.
 for (const k of ["A", "B"]) {
   workers[k] = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
