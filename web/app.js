@@ -2,7 +2,7 @@
 // The physics runs in Python inside a web worker (see worker.js).
 
 import { readLayouts, writeLayouts, layoutId, geometry, openBuilder, CONE } from "./builder.js";
-import { BACKENDS, CAPS, probe, toRunFile, runFileCsv } from "./backends.js";
+import { BACKENDS, CAPS, LOCAL_SERVER, probe, toRunFile, runFileCsv } from "./backends.js";
 import { rate } from "./correlation.js";
 
 const $ = (id) => document.getElementById(id);
@@ -1046,12 +1046,159 @@ function drawEngines() {
   const b = BACKENDS.find((q) => q.id === engine.id), py = BACKENDS[0];
   $("engineCaps").innerHTML = `<div class="caps">` + Object.entries(CAPS).map(([k, label]) =>
     b.caps.includes(k) ? `<div>${label}</div>` : py.caps.includes(k) ? `<div class="chain">${label}: borrowed from the Python engine</div>` : `<div class="no">${label}</div>`).join("") + `</div>` +
-    (engine.live[b.id] ? "" : `<p class="hint">${b.name} is not connected, so the results on this page are still from the Python engine. When its local server is running on this PC, it will be picked up here.</p>`);
+    (engine.live[b.id] ? (b.local ? `<p class="hint">${b.name} is connected on this PC. Use the card below to run it. The rest of the page still shows the Python engine.</p>` : "")
+      : `<p class="hint">${b.name} is not connected, so the results on this page are still from the Python engine. When its local server is running on this PC, it will be picked up here.</p>`);
+  showLocal();
+}
+
+// ---------- running a simulator on this PC (local server, see backends.js) ----------
+// The page sends the same run request to whichever local simulator is picked and
+// gets the shared run file back. Nothing here knows which sim produced it, so the
+// team's Simulink model will appear here without changing this code.
+const local = { tracks: [], job: null, result: null, cursor: null, timer: null };
+const LCOL = () => ({ a: COL.A, b: COL.B, c: "#00a888", bad: css("--bad") });
+async function localGet(path) { const r = await fetch(LOCAL_SERVER + path); if (!r.ok) throw new Error(`${r.status} ${await r.text()}`); return r.json(); }
+async function localTracks() {
+  try {
+    const d = await localGet("/matlab/describe");
+    // the lap a run will use: the newest "fastest lap" solve for each track (runs arrive newest first)
+    const pick = new Map();
+    for (const r of d.stored_runs || []) if (!pick.has(r.track) && r.objective === "fastest") pick.set(r.track, r.lap_time_s);
+    local.tracks = [...pick].map(([id, t]) => ({ id, t })).sort((a, b) => a.id.localeCompare(b.id));
+    local.car = d.car || "";
+    local.matlab = d.matlab || {};
+  } catch { local.tracks = []; }
+}
+function showLocal() {
+  const b = BACKENDS.find((q) => q.id === engine.id);
+  const on = !!(b && b.local && engine.live[b.id]);
+  $("localCard").hidden = !on;
+  if (!on) return;
+  const chain = b.caps.includes("energy");
+  $("localTitle").textContent = `Run on this PC: ${b.name}`;
+  $("localIntro").textContent = (chain
+    ? "Takes the team sim's fastest lap and drives it, lap after lap, through the Python battery, heat and tyre models. Charge, temperatures and tyre wear carry from lap to lap. A lap that asks for more battery power than is left is marked in red."
+    : "Shows the team sim's fastest lap as it stored it: speed, racing line and power. Its energy has no drivetrain losses and it has no battery or heat model; pick the combined simulator for those.")
+    + ` Car: ${local.car || "from the team sim"}. Laps already solved by the team sim are used; ${local.matlab && local.matlab.status === "ready" ? "MATLAB is ready for new solves." : "MATLAB is not running on this PC, so only those stored laps are available."}`;
+  document.querySelector(".chain-only").hidden = !chain;
+  $("lTrack").innerHTML = local.tracks.map((t) => `<option value="${esc(t.id)}">${esc(t.id)} (${t.t.toFixed(2)} s)</option>`).join("") || "<option>No stored laps found</option>";
+  const c = state.schema ? state.setups.A : null;
+  if (c && !$("lBatt").value) {
+    $("lBatt").value = c.car.batt_kwh; $("lSoc").value = c.cond.soc_start; $("lCap").value = c.cond.power_cap;
+    $("lEff").value = c.car.drive_eff; $("lAir").value = c.cond.air_temp;
+  }
+  $("lLaps").disabled = !chain; $("lEndu").hidden = !chain;
+}
+async function localRun() {
+  const b = BACKENDS.find((q) => q.id === engine.id);
+  const chain = b.caps.includes("energy");
+  const req = { track: $("lTrack").value, laps: chain ? +$("lLaps").value || 1 : 1 };
+  if (chain) {
+    req.car = { batt_kwh: +$("lBatt").value, drive_eff: +$("lEff").value };
+    req.cond = { soc_start: +$("lSoc").value, power_cap: +$("lCap").value, air_temp: +$("lAir").value };
+  }
+  setLocalState("Sending…");
+  $("lRun").disabled = true; $("lCancel").hidden = false;
+  try {
+    const r = await fetch(`${LOCAL_SERVER}/${b.id}/run`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req) });
+    if (!r.ok) throw new Error(await r.text());
+    local.job = (await r.json()).job;
+    pollLocal(b);
+  } catch (err) { endLocal(`Could not start: ${err.message}`, true); }
+}
+async function pollLocal(b) {
+  try {
+    const j = await localGet(`/jobs/${local.job}`);
+    if (j.state === "queued" || j.state === "running") { setLocalState(j.state === "queued" ? "Queued…" : "Running…"); local.timer = setTimeout(() => pollLocal(b), 400); return; }
+    if (j.state === "done") { local.result = j.result; local.cursor = null; local.backend = b; endLocal(`Done. ${b.name}.`); drawLocal(); return; }
+    endLocal(j.state === "cancelled" ? "Cancelled." : `Failed: ${j.error}`, j.state !== "cancelled");
+  } catch (err) { endLocal(`Lost contact with the local server: ${err.message}`, true); }
+}
+function endLocal(msg, bad) { setLocalState(msg, bad); $("lRun").disabled = false; $("lCancel").hidden = true; clearTimeout(local.timer); }
+function setLocalState(msg, bad) { const el = $("localState"); el.textContent = msg; el.classList.toggle("bad", !!bad); }
+function legend(items) { return `<div class="local-legend">${items.map(([c, t]) => `<span><i style="background:${c}"></i>${esc(t)}</span>`).join("")}</div>`; }
+function drawLocal() {
+  const rf = local.result; if (!rf) return;
+  const C = LCOL(), ch = rf.channels, sc = rf.scalars, laps = rf.laps || [];
+  const chain = "rSoC" in ch;
+  const kp = chain ? [
+    [fmtTime(sc.tbresim_lap_time_s) + " s", "Team sim lap time"],
+    [`${sc.laps_done} of ${laps.length && sc.finished ? sc.laps_done : (local.req || {}).laps || sc.laps_done}`, sc.finished ? "Laps completed" : "Laps before the battery ran out"],
+    [fmt(sc.energy_kwh, 2) + " kWh", "Energy used"],
+    [fmt(sc.soc_end_pct, 1) + " %", "Charge left"],
+    [laps[0] && laps[0].shortfall_peak_w ? `${fmt(laps[0].shortfall_peak_w / 1000, 1)} kW` : "None", "Lap 1 asks for more than the limit by"],
+    [sc.first_derated_lap ? `Lap ${sc.first_derated_lap}` : "None", "Power first cut back (low or hot battery)"],
+    [`${fmt(sc.batt_temp_peak_c, 0)} / ${fmt(sc.motor_temp_peak_c, 0)} °C`, "Peak battery / motor temperature"],
+  ] : [
+    [fmtTime(sc.lap_time_s) + " s", "Lap time"],
+    [fmt(sc.length_m, 0) + " m", "Lap length (racing line)"],
+    [fmt(sc.energy_kwh.net, 3) + " kWh", "Energy per lap (no drivetrain losses)"],
+  ];
+  let html = `<div class="local-kpis">${kp.map(([v, t]) => `<div><b>${v}</b><span>${t}</span></div>`).join("")}</div>`;
+  html += `<div id="lLapCharts"></div>`;
+  if (chain && laps.length > 1) {
+    html += `<div id="lEnduCharts"></div>`;
+    html += `<table class="local-table"><tr><th>Lap</th><th>Charge left, %</th><th>Energy, kWh</th><th>Power available, kW</th><th>Over by, kW</th><th>Over for, m</th><th>Battery, °C</th><th>Motor, °C</th><th>Rear tyres, °C</th><th>Rear wear, %</th></tr>` +
+      laps.map((r) => `<tr class="${r.shortfall_peak_w > laps[0].shortfall_peak_w + 500 ? "over" : ""}"><td>${r.lap}</td><td>${fmt(r.soc_end_pct, 1)}</td><td>${fmt(r.energy_kwh, 3)}</td><td>${fmt(r.p_avail_w / 1000, 1)}</td><td>${r.shortfall_peak_w ? fmt(r.shortfall_peak_w / 1000, 1) : "–"}</td><td>${r.shortfall_m ? fmt(r.shortfall_m, 0) : "–"}</td><td>${fmt(r.batt_temp_c, 1)}</td><td>${fmt(r.motor_temp_c, 1)}</td><td>${fmt(r.tyre_temp_r_c, 1)}</td><td>${fmt(r.wear_r_pct, 2)}</td></tr>`).join("") + `</table>`;
+  }
+  html += `<p class="local-notes">${(rf.header.notes || []).map(esc).join(" ")} <a href="${LOCAL_SERVER}/jobs/${local.job}.csv" download>Download this run (CSV)</a></p>`;
+  $("localOut").innerHTML = html;
+  drawLocalCharts();
+}
+function chartKeys(el, c) {
+  let k = el.querySelector(".local-legend");
+  if (!c.keys) { if (k) k.remove(); return; }
+  if (!k) { k = document.createElement("div"); el.insertBefore(k, el.querySelector("canvas")); }
+  k.className = "local-legend";
+  k.innerHTML = c.keys.map((t, i) => `<span><i style="background:${c.series[i].colour}"></i>${esc(t)}</span>`).join("");
+}
+function drawLocalCharts() {
+  const rf = local.result; if (!rf || $("localCard").hidden) return;
+  const C = LCOL(), ch = rf.channels, n = ch.vCar.length, ds = ch.sLap[1] - ch.sLap[0];
+  const chain = "rSoC" in ch, kW = (a) => a.map((x) => x / 1000);
+  const defs = [{ key: "v", title: "Speed along the team sim's fastest lap, km/h", unit: "km/h", d: 1, series: [{ data: ch.vCar.map(kmh), colour: C.a }] }];
+  defs.push({ key: "p", title: chain ? `Battery power, lap ${rf.scalars.shown_lap}, kW` : "Power at the wheels, kW", unit: "kW", d: 1, zero: true,
+    series: chain ? [{ data: kW(ch.PBatt), colour: C.a }, { data: kW(ch.PBattTBReSim), colour: C.b }, { data: kW(ch.PBattAvail), colour: C.c }] : [{ data: kW(ch.PBatt), colour: C.a }],
+    keys: chain ? ["Python model, with drivetrain losses", "Team sim, no drivetrain losses", "Most the battery can give"] : null });
+  if (chain) defs.push({ key: "t", title: "Temperatures through the lap, °C", unit: "°C", d: 1,
+    series: [{ data: ch.TBatt, colour: C.a }, { data: ch.TMotor, colour: C.b }, { data: ch.TTyreR, colour: C.c }], keys: ["Battery", "Motors", "Rear tyres"] });
+  const host = $("lLapCharts");
+  defs.forEach((c, idx) => {
+    const el = chartBlock(host, c.key, c.title), cv = el.querySelector("canvas");
+    chartKeys(el, c);
+    drawLineChart(cv, { n, series: c.series, cursor: local.cursor, zero: c.zero, xlabels: idx === defs.length - 1, dx: ds });
+    const i = local.cursor;
+    el.querySelector("em").textContent = i == null || i >= n ? "" : `${fmt(i * ds, 0)} m:  ` + c.series.map((s) => fmt(s.data[i], c.d)).join("   ") + ` ${c.unit}`;
+    if (!cv._wired) {
+      cv._wired = true;
+      cv.addEventListener("mousemove", (e) => { const j = cv._idx(e.clientX); local.cursor = j >= 0 ? j : null; drawLocalCharts(); });
+      cv.addEventListener("mouseleave", () => { local.cursor = null; drawLocalCharts(); });
+    }
+  });
+  const eh = $("lEnduCharts"), laps = rf.laps || [];
+  if (!eh || laps.length < 2) return;
+  const lapDefs = [
+    { key: "soc", title: "Charge left at the end of each lap (x axis: lap number), %", series: [{ data: laps.map((r) => r.soc_end_pct), colour: C.a }] },
+    { key: "avail", title: "Most battery power available, kW", series: [{ data: laps.map((r) => r.p_avail_w / 1000), colour: C.c }] },
+    { key: "temps", title: "Temperatures at the end of each lap, °C", keys: ["Battery", "Motors", "Rear tyres"], series: [{ data: laps.map((r) => r.batt_temp_c), colour: C.a }, { data: laps.map((r) => r.motor_temp_c), colour: C.b }, { data: laps.map((r) => r.tyre_temp_r_c), colour: C.c }] },
+  ];
+  lapDefs.forEach((c, idx) => {
+    const el = chartBlock(eh, c.key, c.title), cv = el.querySelector("canvas");
+    chartKeys(el, c);
+    drawLineChart(cv, { n: laps.length, series: c.series, dots: true, xlabels: idx === lapDefs.length - 1, dx: 1, xfmt: (t) => String(t + 1) });
+  });
 }
 async function initEngines() {
   drawEngines();
   for (const b of BACKENDS) engine.live[b.id] = await probe(b);
+  if (engine.live.matlab || engine.live.chain) await localTracks();
   drawEngines();
+  $("lRun").onclick = () => { local.req = { laps: +$("lLaps").value }; localRun(); };
+  $("lCancel").onclick = () => { if (local.job) fetch(`${LOCAL_SERVER}/jobs/${local.job}/cancel`, { method: "POST" }); };
+  $("lEndu").onclick = async () => {
+    try { const d = await localGet("/chain/track_length?track=" + encodeURIComponent($("lTrack").value)); $("lLaps").value = Math.ceil(22000 / d.length_m); }
+    catch (err) { setLocalState("Could not read the track length: " + err.message, true); }
+  };
   $("engines").onclick = (e) => { const el = e.target.closest("[data-b]"); if (el) { engine.id = el.dataset.b; drawEngines(); } };
   $("runFileBtn").onclick = () => {
     const A = state.results.A; if (!A) return;
@@ -1087,7 +1234,7 @@ function wire() {
   map.addEventListener("mouseleave", () => setCursor(null));
   map.addEventListener("click", (e) => mapPointer(e, true));
   $("ctable").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-n]"); if (tr) selectCorner(+tr.dataset.n); });
-  window.addEventListener("resize", () => { drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); });
+  window.addEventListener("resize", () => { drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
 }
 
 wire(); wirePicker(); initEngines();

@@ -32,8 +32,10 @@ export const LOCAL_SERVER = "http://localhost:8765";
 export const BACKENDS = [
   { id: "python", name: "Python engine", where: "Runs in this page", stage: "Available now", local: false,
     caps: ["lap", "corners", "energy", "thermal", "tyre_temp", "suspension"] },
-  { id: "matlab", name: "Team MATLAB sim", where: "Local server on a team PC, private repo", stage: "Next", local: true,
+  { id: "matlab", name: "Team MATLAB sim", where: "Local server on a team PC, private repo", stage: "Available on team PCs", local: true,
     caps: ["lap", "corners", "optimal_lap"] },
+  { id: "chain", name: "Team MATLAB lap + Python energy", where: "Local server on a team PC, private repo", stage: "Available on team PCs", local: true,
+    caps: ["lap", "corners", "optimal_lap", "energy", "thermal", "tyre_temp"] },
   { id: "simulink", name: "Team Simulink model", where: "Local server on a team PC, private repo", stage: "Later, first model due February", local: true,
     caps: ["lap", "corners", "suspension", "realtime"] },
 ];

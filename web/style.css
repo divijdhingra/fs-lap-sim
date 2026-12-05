@@ -243,3 +243,24 @@ form details[open] summary::after { content: "–"; }
 .subbar i { display: block; height: 100%; background: var(--ink2); }
 .ctab input.cost { width: 90px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; text-align: right; }
 .vbar { display: inline-block; height: 8px; background: var(--accent); border-radius: 4px; vertical-align: middle; margin-left: 8px; }
+
+/* run on a local (team PC) simulator */
+.local-form { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: end; margin: 12px 0 4px; }
+.local-form label { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--ink3); }
+.local-form .chain-only { display: contents; }
+.local-form .chain-only[hidden] { display: none; }
+.local-form input, .local-form select { background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; color: var(--ink); min-width: 70px; }
+.local-form input[type=number] { width: 84px; }
+.local-state { font-size: 12px; color: var(--ink3); }
+.local-state.bad { color: var(--bad); }
+.local-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 14px 0 6px; }
+.local-kpis div { background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; }
+.local-kpis b { display: block; font-size: 19px; font-variant-numeric: tabular-nums; }
+.local-kpis span { font-size: 11.5px; color: var(--ink3); }
+.local-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--ink2); margin: 10px 0 2px; }
+.local-legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+.local-notes { color: var(--ink3); font-size: 12px; line-height: 1.45; margin-top: 10px; }
+.local-table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; margin-top: 10px; }
+.local-table th, .local-table td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+.local-table th:first-child, .local-table td:first-child { text-align: left; }
+.local-table tr.over td { color: var(--bad); }
