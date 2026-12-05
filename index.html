@@ -64,7 +64,7 @@
 
     <div class="card" id="engineCard">
       <div class="card-head"><h2>Simulator</h2><button id="runFileBtn" class="ghost">Download this run (run file, CSV)</button></div>
-      <p class="sub">The page talks to every simulator the same way, so it can run on this Python engine now, the team's MATLAB lap sim next, and the team's Simulink model later, without changing the page. Pick one to see what it can work out. The team simulators run on a team PC and are not connected yet.</p>
+      <p class="sub">The page talks to every simulator the same way, so it can run on this Python engine now, the team's MATLAB lap sim next, and the team's Simulink model later, without changing the page. Pick one to see what it can work out. The team simulators run on a team PC through a small local server (private repo); when it is running on this PC they show as connected.</p>
       <div id="engines" class="engines" role="radiogroup" aria-label="Simulator"></div>
       <div id="engineCaps"></div>
     </div>
@@ -82,9 +82,10 @@
         <label>Drivetrain efficiency <input id="lEff" type="number" min="60" max="99"> %</label>
         <label>Air <input id="lAir" type="number" min="-5" max="45"> °C</label></span>
         <button id="lRun" class="primary">Run</button>
-        <button id="lCancel" class="ghost" hidden>Cancel</button>
       </div>
+      <div id="lJobs"></div>
       <div id="localOut"></div>
+      <div id="lLibrary"></div>
     </div>
 
     <div class="grid2">
