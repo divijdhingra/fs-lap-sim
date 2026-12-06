@@ -173,18 +173,21 @@
         </div>
       </div>
       <p class="sub">Pick one figure, and the simulator reruns this event with that figure stepped across a range while everything else in the active setup stays the same. The curve shows how much lap time, and energy, each unit of that figure is worth: the trade-off a designer needs when deciding whether, say, 5 kg saved is worth more than a little extra downforce. A steep curve means the figure matters; a flat one means it does not, on this track.</p>
+      <div class="rstat" id="stSweep"></div>
       <div id="swOut"><div class="empty">Choose a figure and press Run sweep.</div></div>
     </div>
 
     <div class="card">
       <div class="card-head"><h2>Setup optimiser</h2><button id="optRun" class="primary">Find a faster setup for this event</button></div>
       <p class="sub">Starts from Setup A and tries different gear ratios, front and rear spring rates, and front and rear damper rates, one at a time, keeping any change that gains more than 0.03 s on the selected event. It takes about half a minute, longer for endurance. The answer is for this event only: gearing that suits the 75 m sprint will not suit endurance.</p>
+      <div class="rstat" id="stOpt"></div>
       <div id="optOut"></div>
     </div>
 
     <div class="card">
       <div class="card-head"><h2>Formula Student points</h2><button id="ptsRun" class="primary">Calculate points</button></div>
       <p class="sub">Runs skidpad, acceleration, autocross and endurance with the current setup and scores them the way the competition does: most of each event's points depend on how close you are to the fastest car, and a few are for finishing. Type in the fastest times from a real results sheet; the figures shown first are placeholders. If the car would run its battery flat before 22 km, endurance is run at the highest power limit (to 1 kW) that still finishes, as teams do; the limit used is shown under the time. Efficiency (75 points) and the static events are not included.</p>
+      <div class="rstat" id="stPoints"></div>
       <div id="ptsOut"></div>
     </div>
 
@@ -192,6 +195,7 @@
       <div class="card-head"><h2>Points for the money</h2><div class="sweep-ctl"><label>Rank by <select id="rankBy"><option value="money">points per £1,000</option><option value="hours">points per 10 build hours</option></select></label><button id="costRun" class="primary">Rank these upgrades</button></div></div>
       <p class="sub">For each upgrade, runs all four dynamic events with and without it on Setup A, works out the points gained, and divides by what it costs: <b>points per £1,000</b>. That ranks upgrades on value, not just lap time. Each upgrade has two costs, money and build time, and you can rank by either. Weight is not treated as a cost: put a mass change in the upgrade and the simulator works out what it is worth. Every upgrade, change and cost below is a made-up example; edit them, add your own, and they are kept in this browser. Changing a cost re-ranks straight away; changing what an upgrade does needs a new run. A change only gains points if the simulator models its effect, so treat a near-zero result for something like dampers as a limit of the model, not proof the part is useless. Uses the fastest-car times typed in the points card above.</p>
       <div id="upgEdit"></div>
+      <div class="rstat" id="stCost"></div>
       <div id="costOut"></div>
     </div>
 

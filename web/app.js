@@ -4,6 +4,7 @@
 import { readLayouts, writeLayouts, layoutId, geometry, openBuilder, CONE } from "./builder.js";
 import { BACKENDS, CAPS, LOCAL_SERVER, probe, toRunFile, runFileCsv } from "./backends.js";
 import { rate } from "./correlation.js";
+import { stamp, badge, status } from "./status.js";
 
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -627,8 +628,8 @@ async function runSweep() {
   $("swRun").disabled = true; let done = 0;
   $("swOut").innerHTML = `<div class="empty">Running ${steps} simulations… 0 of ${steps}</div>`;
   const runs = await Promise.all(vals.map((v) => { const c = clone(setup); c[scope][key] = v; return ask(track, c).then((r) => { $("swOut").firstChild.textContent = `Running ${steps} simulations… ${++done} of ${steps}`; return r; }); }));
-  sweepData = { p, vals, runs, which, track: state.tracks[track].name, cur: +setup[scope][key], laps: runs[0].laps };
-  $("swRun").disabled = false; drawSweep();
+  sweepData = { p, vals, runs, which, track: state.tracks[track].name, cur: +setup[scope][key], laps: runs[0].laps, trackId: track, scope, key, st: stamp(sweepDeps(which, track, scope, key)) };
+  $("swRun").disabled = false; drawSweep(); drawBadges();
 }
 function drawSweep() {
   const d = sweepData; if (!d) return;
@@ -651,7 +652,38 @@ function drawSweep() {
   for (const [id, data] of [["swT", time], ["swE", energy]]) drawLineChart($(id), { n, dots: true, xlabels: true, dx: 1, xfmt: (t) => String(vals[t]), series: [{ data, colour }] });
 }
 
-function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); }
+// ---------- current or out of date (see status.js) ----------
+// What each stored result was worked out from, written as "label, unit" -> value.
+function setupDeps(setup, tag = "") {
+  const out = {}, u = (p) => (p.unit && p.unit !== "-" ? `, ${p.unit}` : "");
+  for (const g of state.schema.groups.car) for (const p of g.params) out[`${tag}${p.label}${u(p)}`] = setup.car[p.key];
+  for (const p of state.schema.groups.cond.params) out[`${tag}${p.label}${u(p)}`] = setup.cond[p.key];
+  return out;
+}
+const trackDeps = (id) => ({ Track: state.tracks[id] ? state.tracks[id].name : id, Distance: lapsFor(id).laps ? `${lapsFor(id).laps} laps` : "one lap" });
+const sweepDeps = (which, track, scope, key) => ({ ...trackDeps(track), "Swept figure": `${scope}.${key}`, ...setupDeps(state.setups[which], `Setup ${which}: `) });
+const optDeps = (track, setup) => ({ ...trackDeps(track), ...setupDeps(setup, "Setup A: ") });
+const pointsDeps = (keys) => Object.assign({}, ...keys.map((k) => setupDeps(state.setups[k], `Setup ${k}: `)));
+const costDeps = () => ({ ...setupDeps(state.setups.A, "Setup A: "), "Upgrade list": JSON.stringify(UPGRADES.map(({ id, ...u }) => u)) });
+// Every badge on the page: where it goes, the stamp, and today's inputs for that result.
+// A sweep or the optimiser is tied to the event it was run on, so moving to another track makes it out of date.
+const BADGES = [
+  ["stSweep", () => sweepData && [sweepData.st, sweepDeps(sweepData.which, state.trackId, sweepData.scope, sweepData.key)]],
+  ["stOpt", () => optSt && [optSt, optDeps(state.trackId, state.setups.A)]],
+  ["stPoints", () => pointsSt && [pointsSt, pointsDeps(Object.keys(pointRuns))]],
+  ["stCost", () => costSt && [costSt, costDeps()]],
+];
+function drawBadges() {
+  if (!state.schema) return;
+  for (const [id, get] of BADGES) {
+    const el = $(id); if (!el) continue;
+    const r = get();
+    el.innerHTML = r ? badge(r[0], r[1], esc) : "";
+  }
+  drawLibrary();
+}
+
+function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); }
 
 // ---------- running the simulation ----------
 function schedule(delay = 300) { clearTimeout(runTimer); runTimer = setTimeout(runNow, delay); }
@@ -721,6 +753,7 @@ const score = (r) => (r.finished ? r.time : r.time + 1e5 * (r.laps - r.laps_done
 
 // ---------- setup optimiser ----------
 const OPT_PARAMS = ["gear_ratio", "wheel_rate_f", "wheel_rate_r", "damper_f", "damper_r"];
+let optSt = null;
 const OPT_MIN_GAIN = 0.03;      // s; smaller differences are within the solver's rounding
 async function optimise() {
   const btn = $("optRun"), out = $("optOut"), track = state.trackId;
@@ -747,6 +780,7 @@ async function optimise() {
     if (top[1] < best - OPT_MIN_GAIN) { setup.car[key] = top[0]; log.push([d, cur, top[0], best - top[1]]); best = top[1]; }
     else log.push([d, cur, cur, 0]);
   }
+  optSt = stamp(optDeps(track, state.setups.A));
   const fin = (x) => (x > 1e5 ? "did not finish" : fmtTime(x) + " s");
   out.innerHTML = `<table class="ctab"><thead><tr><th></th><th>Setup A</th><th>Suggested</th><th>Time gained, s</th></tr></thead><tbody>` +
     log.map(([d, a, b, g]) => `<tr><td>${d.label}, ${d.unit}</td><td>${a}</td><td>${b === a ? "no change" : b}</td><td>${g ? fmt(g, 2) : "–"}</td></tr>`).join("") +
@@ -756,7 +790,7 @@ async function optimise() {
     state.setups.B = { car: setup.car, cond: clone(state.setups.A.cond) };
     state.compare = true; $("compare").checked = true; fillForm(); runNow();
   }
-  btn.disabled = false;
+  btn.disabled = false; drawBadges();
 }
 
 // ---------- Formula Student points ----------
@@ -791,13 +825,14 @@ async function runEvent(ev, setup) {
   }
   return best;
 }
-let pointRuns = null;
+let pointRuns = null, pointsSt = null;
 async function runPoints() {
   const btn = $("ptsRun"); btn.disabled = true; $("ptsOut").innerHTML = `<p class="sub">Running all four events…</p>`;
   const keys = state.compare ? ["A", "B"] : ["A"];
   const res = await Promise.all(keys.flatMap((k) => EVENTS.map((ev) => runEvent(ev, state.setups[k]).then((r) => [k, ev.id, r]))));
   pointRuns = {}; for (const [k, id, r] of res) (pointRuns[k] ||= {})[id] = r;
-  btn.disabled = false; drawPoints();
+  pointsSt = stamp(pointsDeps(keys));
+  btn.disabled = false; drawPoints(); drawBadges();
 }
 function drawPoints() {
   if (!pointRuns) return;
@@ -831,7 +866,8 @@ const RANK_BY = {
   money: { label: "points per £1,000", per: (u) => u.cost / 1000, unit: "£1,000" },
   hours: { label: "points per 10 build hours", per: (u) => u.hours / 10, unit: "10 h" },
 };
-let costRows = null, costStale = false, rankBy = "money";
+let costRows = null, costSt = null, rankBy = "money";
+const costStale = () => !!costRows && status(costSt, costDeps()).state === "stale";
 const totalPoints = (runs) => EVENTS.reduce((s, ev) => s + eventPoints(ev, runs[ev.id].time, ev.best, runs[ev.id].finished), 0);
 const changeText = (dcar) => Object.entries(dcar).map(([k, d]) => { const p = paramDef(k); return p ? `${p.label} ${signed(d, Math.max(0, -Math.floor(Math.log10(p.step))))} ${p.unit}` : k; }).join(", ");
 function applyUpgrade(base, dcar) {
@@ -863,7 +899,7 @@ function editUpgrades(e) {
     else if (t.matches(".dval")) { u.dcar[t.dataset.k] = +t.value || 0; }
     else return;
   }
-  saveUpgrades(); costStale = !!costRows; drawUpgradeEditor(); drawCost();
+  saveUpgrades(); drawUpgradeEditor(); drawCost(); drawBadges();
 }
 async function runCost() {
   const btn = $("costRun"), out = $("costOut");
@@ -874,7 +910,8 @@ async function runCost() {
   const res = await Promise.all(all.flatMap((u, i) => EVENTS.map((ev) => runEvent(ev, u.setup).then((r) => { out.innerHTML = `<p class="sub">Running event simulations: ${++done} of ${total}…</p>`; return [i, ev.id, r]; }))));
   const runs = all.map(() => ({})); for (const [i, id, r] of res) runs[i][id] = r;
   costRows = all.map((u, i) => ({ ...u, runs: runs[i] }));
-  costStale = false; btn.disabled = false; drawCost();
+  costSt = stamp(costDeps());
+  btn.disabled = false; drawCost(); drawBadges();
 }
 function costResults() {
   if (!costRows) return null;
@@ -890,7 +927,7 @@ function costResults() {
 function drawCost() {
   const R = costResults(); if (!R) return;
   const { p0, rows, rb } = R, top = Math.max(1e-9, ...rows.map((r) => r.per));
-  $("costOut").innerHTML = (costStale ? `<p class="warn">The upgrade list has changed since these results were run. Press <b>Rank these upgrades</b> again.</p>` : "") +
+  $("costOut").innerHTML = (costStale() ? `<p class="warn">The upgrade list or Setup A has changed since these results were run. Press <b>Rank these upgrades</b> again.</p>` : "") +
     `<table class="ctab"><thead><tr><th>Upgrade</th><th>Cost, £</th><th>Build, h</th>${EVENTS.map((ev) => `<th>${ev.name}, Δs</th>`).join("")}<th>Δ points</th><th>${rb.label[0].toUpperCase() + rb.label.slice(1)}</th></tr></thead><tbody>` +
     rows.map(({ u, c, dp, dt, per }) => `<tr><td>${esc(u.name)}<br><span class="delta">${esc(changeText(u.dcar))}</span></td><td>${u.cost}</td><td>${u.hours}</td>${dt.map((d, k) => { const q = c.runs[EVENTS[k].id]; return `<td>${q.finished ? signed(d, 2) : "did not finish"}${q.capKw ? `<br><span class="delta">at ${q.capKw} kW</span>` : ""}</td>`; }).join("")}<td>${signed(dp, 1)}</td><td><b>${fmt(per, 2)}</b><span class="vbar" style="width:${per > 0 ? Math.round(90 * per / top) : 0}px"></span></td></tr>`).join("") +
     `</tbody></table><p class="hint">Setup A scores ${fmt(p0, 1)} of 450 dynamic points with the fastest-car times above. Negative Δs means faster. Efficiency (75 points) is not counted yet.</p>` +
@@ -952,7 +989,7 @@ function drawPackage() {
   const money = +$("budMoney").value, hours = +$("budHours").value, pk = bestPackage(R, money, hours);
   const key = pk.items.map((r) => r.u.id).join(",");
   if (!pk.items.length) { el.innerHTML = `<p class="hint">No upgrade fits inside £${money} and ${hours} h while gaining points.</p>`; return; }
-  const sim = pkgRun && pkgRun.key === key && !costStale ? pkgRun : null;
+  const sim = pkgRun && pkgRun.key === key && !costStale() ? pkgRun : null;
   const capped = sim ? EVENTS.filter((ev) => sim.runs[ev.id].finished && sim.runs[ev.id].time < ev.best).map((ev) => ev.name.toLowerCase()).join(" and ") : "";
   el.innerHTML = `<table class="ctab"><thead><tr><th>Best package within £${money.toLocaleString("en-GB")} and ${hours} h</th><th>Cost, £</th><th>Build, h</th><th>Δ points</th></tr></thead><tbody>` +
     pk.items.map((r) => `<tr><td>${esc(r.u.name)}</td><td>${r.u.cost}</td><td>${r.u.hours}</td><td>${signed(r.dp, 1)}</td></tr>`).join("") +
@@ -1206,10 +1243,10 @@ async function localTracks() {
     const d = await localGet("/matlab/describe");
     // the lap a run will use: the newest "fastest lap" solve for each track (runs arrive newest first)
     const pick = new Map();
-    for (const r of d.stored_runs || []) if (!pick.has(r.track) && r.objective === "fastest") pick.set(r.track, r.lap_time_s);
-    local.tracks = [...pick].map(([id, t]) => ({ id, t })).sort((a, b) => a.id.localeCompare(b.id));
-    local.car = d.car || ""; local.matlab = d.matlab || {};
-  } catch { local.tracks = []; }
+    for (const r of d.stored_runs || []) if (!pick.has(r.track) && r.objective === "fastest") pick.set(r.track, r);
+    local.tracks = [...pick].map(([id, r]) => ({ id, t: r.lap_time_s, created: r.created || "" })).sort((a, b) => a.id.localeCompare(b.id));
+    local.car = d.car || ""; local.matlab = d.matlab || {}; local.described = true;
+  } catch { local.tracks = []; local.described = false; }
 }
 function loadRuns() {
   try { const s = JSON.parse(localStorage.getItem(RUNS_KEY) || "{}"); local.runs = s.runs || []; local.ref = s.ref || null; } catch { local.runs = []; }
@@ -1222,6 +1259,14 @@ function saveRuns() {
   }
 }
 const runById = (id) => local.runs.find((r) => r.id === id);
+// A team-sim run is out of date when the team sim now holds a different solve of that
+// track (re-run after a car change), or a different car is active. The inputs typed on
+// the run card are not part of it: a run with another battery size is a different run, not an old one.
+function localDeps(track) {
+  if (!local.described) return null;
+  const t = local.tracks.find((q) => q.id === track);
+  return { "Team car": local.car || "unknown", [`Team sim's stored lap for ${track}`]: t ? `${t.t.toFixed(3)} s, solved ${t.created || "date unknown"}` : "none" };
+}
 const shownRun = () => runById(local.view);
 const isChain = (rf) => rf && "rSoC" in rf.channels;
 function runLabel(r) {
@@ -1278,6 +1323,7 @@ async function pollJob(job) {
     if (j.state === "queued" || j.state === "running") { drawJobs(); setTimeout(() => pollJob(job), 400); return; }
     if (j.state === "done") {
       const run = { id: job.id, backend: job.backend, backendName: job.backendName, created: new Date().toISOString(), rf: j.result };
+      const deps = localDeps(job.req.track); if (deps) run.st = stamp(deps);
       local.runs.unshift(run); local.runs = local.runs.slice(0, RUNS_MAX);
       if (!local.ref || !runById(local.ref)) local.ref = run.id;
       local.view = run.id; local.cursor = null; local.corner = null;
@@ -1531,9 +1577,9 @@ function drawLibrary() {
   const el = $("lLibrary"); if (!el) return;
   if (!local.runs.length) { el.innerHTML = ""; return; }
   const ref = runById(local.ref), shown = shownRun();
-  let html = `<h3 class="lsub">Results library <small>(saved in this browser, newest first, up to ${RUNS_MAX})</small></h3><table class="local-table lib"><tr><th>Show</th><th>Reference</th><th>Overlay</th><th>Run</th><th>Lap time, s</th><th>Energy, kWh</th><th>When</th><th></th></tr>` +
+  let html = `<h3 class="lsub">Results library <small>(saved in this browser, newest first, up to ${RUNS_MAX})</small></h3><table class="local-table lib"><tr><th>Show</th><th>Reference</th><th>Overlay</th><th>Run</th><th>Lap time, s</th><th>Energy, kWh</th><th>Status</th><th></th></tr>` +
     local.runs.map((r) => { const sc = r.rf.scalars, lt = sc.tbresim_lap_time_s ?? sc.lap_time_s, en = typeof sc.energy_kwh === "number" ? sc.energy_kwh : sc.energy_kwh && sc.energy_kwh.net;
-      return `<tr class="${r.id === local.view ? "lsel" : ""}"><td><input type="radio" name="lview" data-view="${r.id}"${r.id === local.view ? " checked" : ""}></td><td><input type="radio" name="lref" data-ref="${r.id}"${r.id === local.ref ? " checked" : ""}></td><td><input type="checkbox" data-ov="${r.id}"${local.overlay.has(r.id) ? " checked" : ""}${r.id === local.view ? " disabled" : ""}></td><td>${esc(runLabel(r))}</td><td>${fmt(lt, 2)}</td><td>${fmt(en, 3)}</td><td>${new Date(r.created).toLocaleString()}</td><td><button class="ghost" data-del="${r.id}">Delete</button></td></tr>`; }).join("") + `</table>`;
+      return `<tr class="${r.id === local.view ? "lsel" : ""}"><td><input type="radio" name="lview" data-view="${r.id}"${r.id === local.view ? " checked" : ""}></td><td><input type="radio" name="lref" data-ref="${r.id}"${r.id === local.ref ? " checked" : ""}></td><td><input type="checkbox" data-ov="${r.id}"${local.overlay.has(r.id) ? " checked" : ""}${r.id === local.view ? " disabled" : ""}></td><td>${esc(runLabel(r))}</td><td>${fmt(lt, 2)}</td><td>${fmt(en, 3)}</td><td class="rstat">${r.st ? badge(r.st, localDeps(r.rf.header.track), esc) : badge({ at: r.created, deps: {} }, null, esc)}</td><td><button class="ghost" data-del="${r.id}">Delete</button></td></tr>`; }).join("") + `</table>`;
   if (ref && shown && ref.id !== shown.id) {
     const a = flatInputs(ref.rf), b = flatInputs(shown.rf), keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
     html += `<h3 class="lsub">What is different: reference vs shown run</h3>` + (keys.length ? `<table class="local-table diff"><tr><th>Setting</th><th>Reference</th><th>Shown</th></tr>${keys.map((k) => `<tr><td>${esc(k)}</td><td>${esc(a[k] ?? "–")}</td><td>${esc(b[k] ?? "–")}</td></tr>`).join("")}</table>` : `<p class="hint">Same settings.</p>`);

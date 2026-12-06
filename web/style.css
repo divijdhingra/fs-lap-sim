@@ -323,3 +323,15 @@ p.warn { color: #e0a43a; font-size: 13px; }
 .cchart figcaption { color: var(--ink3); font-size: 12px; margin-top: 4px; }
 .pkg input { width: 90px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; text-align: right; }
 .pkg .sweep-ctl { margin-bottom: 8px; }
+
+/* current / out-of-date status on stored results (status.js) */
+.rstat { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; margin: 0 0 8px; }
+.rstat:empty { display: none; }
+td.rstat { display: table-cell; margin: 0; }
+.rbadge { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface2); color: var(--ink2); white-space: nowrap; font-size: 12px; }
+.rbadge i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink3); }
+.rbadge.current { color: #bfe8d2; border-color: #2c5a43; } .rbadge.current i { background: var(--good); }
+.rbadge.stale { color: #f0d2a8; border-color: #6b4a1e; background: #2a2118; } .rbadge.stale i { background: #e0a43a; }
+.rbadge.missing i { background: transparent; border: 1px solid var(--ink3); }
+.rstat .why { color: var(--ink3); }
+td.rstat .why { display: block; margin-top: 3px; max-width: 320px; white-space: normal; }
