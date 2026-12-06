@@ -379,3 +379,28 @@ td.rstat .why { display: block; margin-top: 3px; max-width: 320px; white-space: 
 .manoeuvre .presets button { padding: 3px 9px; font-size: 12px; }
 .seg.subtabs { display: flex; flex-wrap: wrap; }
 .seg.subtabs button { padding: 6px 12px; }
+
+/* suspension forces view */
+.su-grid { display: grid; grid-template-columns: 230px minmax(0, 1fr) 250px; gap: 14px; margin-top: 10px; }
+@media (max-width: 1200px) { .su-grid { grid-template-columns: 1fr; } }
+.su-ctl, .su-side { font-size: 12.5px; }
+.su-ctl h3, .su-side h3 { font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink3); margin: 4px 0 8px; font-weight: 600; }
+.su-ctl label { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; margin-bottom: 9px; color: var(--ink2); }
+.su-ctl input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.su-ctl b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.su-stage { position: relative; }
+.su-stage canvas { width: 100%; height: 470px; display: block; background: var(--bg); border-radius: 8px; cursor: grab; }
+.su-hud { position: absolute; left: 10px; top: 8px; font-size: 12px; color: var(--ink3); pointer-events: none; }
+.su-side table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; margin-bottom: 12px; }
+.su-side td { padding: 3px 4px; border-bottom: 1px solid var(--line); }
+.su-side td:last-child { text-align: right; color: var(--ink); }
+.su-side td:first-child { color: var(--ink2); }
+.su-side .t { color: #7fb5f5; } .su-side .c { color: #f0a080; }
+.su-load { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; margin: 14px 0 6px; font-size: 13px; color: var(--ink2); }
+.su-load input[type=range] { width: 320px; accent-color: var(--accent); }
+.su-load input[type=number] { width: 80px; }
+.su-load b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.su-kin { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 1200px) { .su-kin { grid-template-columns: 1fr 1fr; } }
+.su-kin canvas { height: 150px !important; }
+.su-worst td.none { color: var(--ink3); }

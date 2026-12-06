@@ -62,6 +62,7 @@
     <nav class="views" id="views" aria-label="Views">
       <button data-v="overview" class="on">Overview</button>
       <button data-v="car">Car</button>
+      <button data-v="susp">Suspension forces</button>
       <button data-v="lap">Lap analysis</button>
       <button data-v="studies">Studies and points</button>
       <button data-v="sims">Simulators</button>
@@ -78,6 +79,22 @@
       <div id="carKpis" class="kpis car-kpis"></div>
       <div id="carBody"></div>
       <p class="hint" id="carNote"></p>
+    </div>
+
+    <div class="card" id="suspCard" data-view="susp">
+      <div class="card-head"><h2>Suspension forces and kinematics: <span id="suWhich">Setup A</span></h2>
+        <div class="seg subtabs" id="suCorner" role="tablist" aria-label="Active corner"><button data-c="0" class="on">FL</button><button data-c="1">FR</button><button data-c="2">RL</button><button data-c="3">RR</button></div></div>
+      <p class="sub">Each corner is a double wishbone with a pushrod, drawn in 3D. Move the wheels with the sliders to see camber, toe and the roll centre change, steer with the rack, and roll the body. Every link is coloured by the force it carries at the chosen point on the lap: <span style="color:#3987E5">blue pulls (tension)</span>, <span style="color:#e8704a">orange pushes (compression)</span>, thicker is more. Drag the view to turn it, scroll to zoom.</p>
+      <div class="su-grid">
+        <div class="su-ctl" id="suCtl"></div>
+        <div class="su-stage"><canvas id="su3d"></canvas><div class="su-hud" id="suHud"></div></div>
+        <div class="su-side" id="suSide"></div>
+      </div>
+      <h3 class="lsub">Kinematic curves</h3><div class="su-kin" id="suKin"></div>
+      <div class="su-load" id="suLoad"></div>
+      <div id="suCharts"></div>
+      <div id="suWorst"></div>
+      <p class="hint" id="suNote"></p>
     </div>
 
     <div class="card" id="overviewCard" data-view="overview">
