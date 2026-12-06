@@ -683,7 +683,7 @@ function drawBadges() {
   drawLibrary();
 }
 
-function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); }
+function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); }
 
 // ---------- running the simulation ----------
 function schedule(delay = 300) { clearTimeout(runTimer); runTimer = setTimeout(runNow, delay); }
@@ -1599,6 +1599,101 @@ function drawLibrary() {
     saveRuns(); drawLocal();
   };
 }
+// ---------- views: Overview, Lap analysis, Studies, Simulators ----------
+// One page with several workspaces, like the tabs of a desktop tool. Cards carry
+// data-view; switching hides the others and redraws canvases at their new size.
+let view = "overview";
+function showView(v) {
+  view = v;
+  document.querySelectorAll("#views [data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  document.querySelectorAll(".main > [data-view]").forEach((el) => el.classList.toggle("offview", el.dataset.view !== v));
+  $("kpis").classList.toggle("offview", v === "sims");
+  window.dispatchEvent(new Event("resize"));
+}
+
+// ---------- overview: baseline results ----------
+// The four dynamic events on Setup A, kept in this browser with a stamp of the setup
+// they were run on, so each row says whether it is current.
+const BL_KEY = "fslap.baseline.v1";
+let baseline = (() => { try { return JSON.parse(localStorage.getItem(BL_KEY)) || {}; } catch { return {}; } })();
+const saveBaseline = () => { try { localStorage.setItem(BL_KEY, JSON.stringify(baseline)); } catch {} };
+const blBusy = new Set();
+async function runBaseline(ids) {
+  const setup = clone(state.setups.A), deps = setupDeps(setup, "Setup A: ");
+  ids.forEach((id) => blBusy.add(id)); drawBaseline();
+  await Promise.all(ids.map(async (id) => {
+    const ev = EVENTS.find((e) => e.id === id);
+    try {
+      const r = await runEvent(ev, setup);
+      baseline[id] = { time: r.time, finished: r.finished, capKw: r.capKw || null, energy: r.energy_kwh, laps: r.laps, st: stamp(deps) };
+    } catch (err) { baseline[id] = { error: err.message, st: stamp(deps) }; }
+    blBusy.delete(id); saveBaseline(); drawBaseline(); drawConfig();
+  }));
+}
+function drawBaseline() {
+  if (!state.schema) return;
+  const now = setupDeps(state.setups.A, "Setup A: ");
+  let cur = 0;
+  const rows = EVENTS.map((ev) => {
+    const b = baseline[ev.id], st = b ? status(b.st, now).state : "missing";
+    if (st === "current") cur++;
+    const res = !b ? "–" : b.error ? `<span class="bad">${esc(b.error)}</span>` : b.finished ? `${fmtTime(b.time)} s${b.capKw ? `<br><small>power limit cut to ${b.capKw} kW to finish</small>` : ""}` : "did not finish";
+    const pts = b && !b.error ? fmt(eventPoints(ev, b.time, ev.best, b.finished), 1) : "–";
+    return `<tr><td>${ev.name}</td><td>${res}</td><td>${b && b.energy != null ? fmt(b.energy, 2) : "–"}</td><td>${pts} <small>/ ${ev.max}</small></td><td class="rstat">${blBusy.has(ev.id) ? `<span class="rbadge"><i></i>Running…</span>` : badge(b && b.st, now, esc)}</td><td><button class="ghost" data-bl="${ev.id}"${blBusy.size ? " disabled" : ""}>Run</button></td></tr>`;
+  });
+  $("blCount").textContent = `${cur} of ${EVENTS.length} current`;
+  $("blRunAll").disabled = blBusy.size > 0;
+  $("blTable").innerHTML = `<table class="otable bl"><tr><th>Event</th><th>Time</th><th>Energy, kWh</th><th>Points</th><th>Status</th><th></th></tr>${rows.join("")}</table>
+    <p class="hint">Points use the fastest-car times on the Studies view (placeholders until a real results sheet is typed in).</p>`;
+}
+
+// ---------- overview: configuration check ----------
+// OK = passes, Check = breaks a rule or looks wrong, To do = cannot be judged yet.
+// Rules checked against the Formula Student Rules 2026 v1.0 where a number is given.
+const DEFAULT_KEYS = ["mass_car", "cg_height", "weight_front", "mu_x", "mu_y", "cl_a", "cd_a", "motor_torque", "gear_ratio", "batt_kwh"];
+function configChecks(setup) {
+  const c = setup.car, k = setup.cond, rows = [], add = (sec, check, st, det, key) => rows.push({ sec, check, st, det, key });
+  const mm = (m) => `${Math.round(m * 1000)} mm`;
+  add("Rules", "Wheelbase at least 1525 mm (T2.9.1)", c.wheelbase * 1000 >= 1525 - 1e-6 ? "ok" : "check", mm(c.wheelbase), "wheelbase");
+  const tmin = Math.min(c.track_f, c.track_r), tmax = Math.max(c.track_f, c.track_r), tr = (100 * tmin) / tmax;
+  add("Rules", "Smaller track at least 75% of the larger (T2.9.2)", tr >= 75 ? "ok" : "check", `${mm(c.track_f)} front, ${mm(c.track_r)} rear: ${fmt(tr, 1)}%`, c.track_f < c.track_r ? "track_f" : "track_r");
+  add("Rules", "Power from the battery at most 80 kW", k.power_cap <= 80 ? "ok" : "check", `${k.power_cap} kW limit set`, "power_cap");
+  const vmax = c.cells_series * 4.2;
+  add("Rules", "Battery voltage at most 600 V", vmax <= 600 ? "ok" : "check", `${c.cells_series} cells × 4.2 V = ${fmt(vmax, 0)} V when full`, "cells_series");
+  const h = c.cg_height, tilt = (Math.atan((0.5 * (c.track_f + c.track_r) / 2) / h) * 180) / Math.PI;
+  add("Rules", "Tilt test: no tip-over at 60° (rough estimate)", tilt >= 63 ? "ok" : "check", `tips at about ${fmt(tilt, 0)}° (rigid car, half the mean track over CoG height${tilt < 63 ? "; under 63° leaves little margin for body roll" : ""})`, "cg_height");
+  const wf = c.weight_front;
+  add("Balance", "Static weight on the front 40 to 55%", wf >= 40 && wf <= 55 ? "ok" : "check", `${wf}% front`, "weight_front");
+  const ab = c.cl_a > 0 ? c.aero_balance : null;
+  if (ab != null) add("Balance", "Aero balance within 8 points of the static weight split", Math.abs(ab - wf) <= 8 ? "ok" : "check", `${ab}% aero front vs ${wf}% weight front: handling changes with speed by about this much`, "aero_balance");
+  const ideal = 100 * (wf / 100 + (h * c.mu_x) / c.wheelbase);
+  add("Brakes", "Brake bias within 7 points of ideal", Math.abs(c.brake_bias - ideal) <= 7 ? "ok" : "check", `${c.brake_bias}% set; ideal about ${fmt(ideal, 0)}% at ${fmt(c.mu_x, 2)} g with no downforce`, "brake_bias");
+  const vtop = ((c.motor_rpm / c.gear_ratio) * 2 * Math.PI * c.tyre_radius) / 60 * 3.6;
+  add("Powertrain", "Top speed at least 105 km/h", vtop >= 105 ? "ok" : "check", `${fmt(vtop, 0)} km/h at the motor's top speed (nominal voltage)`, "gear_ratio");
+  const en = baseline.endu, enSt = en && status(en.st, setupDeps(state.setups.A, "Setup A: ")).state;
+  if (setup !== state.setups.A || !en || enSt !== "current") add("Battery", "Enough energy for 22 km endurance", "todo", setup !== state.setups.A ? "Run on Setup A only: switch to Setup A" : "Run the endurance baseline to find out", "batt_kwh");
+  else add("Battery", "Enough energy for 22 km endurance", en.finished && !en.capKw ? "ok" : "check", !en.finished ? "Battery runs flat even at 5 kW" : en.capKw ? `Only lasts if the power limit is cut to ${en.capKw} kW (set: ${k.power_cap} kW)` : `Finishes at ${k.power_cap} kW, ${fmt(en.energy, 2)} kWh used of ${c.batt_kwh}`, "batt_kwh");
+  const still = DEFAULT_KEYS.filter((q) => c[q] === state.schema.car[q]).map((q) => paramDef(q).label);
+  add("Data", "Car figures measured, not the example car", still.length ? "todo" : "ok", still.length ? `${still.length} of ${DEFAULT_KEYS.length} key figures are still the example values: ${still.join(", ")}` : "All key figures changed from the example car", still.length ? DEFAULT_KEYS.find((q) => c[q] === state.schema.car[q]) : null);
+  return rows;
+}
+const PILL = { ok: "OK", check: "Check", todo: "To do" };
+function drawConfig() {
+  if (!state.schema) return;
+  const rows = configChecks(state.setups[state.active]), n = (x) => rows.filter((r) => r.st === x).length;
+  $("ovWhich").textContent = `Setup ${state.active}`;
+  $("ovNote").textContent = `${n("ok")} OK · ${n("check")} to check · ${n("todo")} to do`;
+  $("cfgTable").innerHTML = `<table class="otable cfg"><tr><th>Section</th><th>Check</th><th>Status</th><th>Detail</th></tr>` +
+    rows.map((r) => `<tr${r.key ? ` data-key="${r.key}"` : ""}><td class="sec">${r.sec}</td><td>${esc(r.check)}</td><td><span class="pill ${r.st}">${PILL[r.st]}</span></td><td class="det">${esc(r.det)}</td></tr>`).join("") + `</table>
+    <p class="hint">Assumptions: the tilt estimate treats the car as rigid (no body roll or tyre squash), so the real tip angle is a few degrees lower. Ideal brake bias is the front share of the load when braking at the tyres' grip coefficient, ignoring downforce. The 80 kW and 600 V limits are the long-standing Formula Student electric limits; their rule numbers have not been checked against the 2026 rulebook.</p>`;
+}
+function jumpTo(key) {
+  const el = $("in_" + key); if (!el) return;
+  const d = el.closest("details"); if (d) d.open = true;
+  el.scrollIntoView({ block: "center", behavior: "smooth" }); el.focus();
+  el.parentElement.classList.add("flash"); setTimeout(() => el.parentElement.classList.remove("flash"), 1500);
+}
+
 async function initEngines() {
   drawEngines();
   for (const b of BACKENDS) engine.live[b.id] = await probe(b);
@@ -1621,6 +1716,10 @@ async function initEngines() {
 }
 
 function wire() {
+  $("views").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b) showView(b.dataset.v); };
+  $("blRunAll").onclick = () => runBaseline(EVENTS.map((e) => e.id));
+  $("blTable").onclick = (e) => { const id = e.target.dataset && e.target.dataset.bl; if (id) runBaseline([id]); };
+  $("cfgTable").onclick = (e) => { const tr = e.target.closest("tr[data-key]"); if (tr) jumpTo(tr.dataset.key); };
   $("preset").onchange = (e) => {
     const p = state.schema.presets.find((q) => q.id === e.target.value); if (!p) return;
     state.setups[state.active] = { car: { ...state.schema.car, ...p.car }, cond: { ...state.schema.cond, ...p.cond } };
@@ -1653,7 +1752,7 @@ function wire() {
   window.addEventListener("resize", () => { drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
 }
 
-wire(); wirePicker(); initEngines();
+wire(); wirePicker(); initEngines(); showView("overview");
 // One engine per setup, so A and B are simulated side by side rather than in turn.
 for (const k of ["A", "B"]) {
   workers[k] = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
