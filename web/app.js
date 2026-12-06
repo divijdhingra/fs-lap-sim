@@ -893,7 +893,82 @@ function drawCost() {
   $("costOut").innerHTML = (costStale ? `<p class="warn">The upgrade list has changed since these results were run. Press <b>Rank these upgrades</b> again.</p>` : "") +
     `<table class="ctab"><thead><tr><th>Upgrade</th><th>Cost, £</th><th>Build, h</th>${EVENTS.map((ev) => `<th>${ev.name}, Δs</th>`).join("")}<th>Δ points</th><th>${rb.label[0].toUpperCase() + rb.label.slice(1)}</th></tr></thead><tbody>` +
     rows.map(({ u, c, dp, dt, per }) => `<tr><td>${esc(u.name)}<br><span class="delta">${esc(changeText(u.dcar))}</span></td><td>${u.cost}</td><td>${u.hours}</td>${dt.map((d, k) => { const q = c.runs[EVENTS[k].id]; return `<td>${q.finished ? signed(d, 2) : "did not finish"}${q.capKw ? `<br><span class="delta">at ${q.capKw} kW</span>` : ""}</td>`; }).join("")}<td>${signed(dp, 1)}</td><td><b>${fmt(per, 2)}</b><span class="vbar" style="width:${per > 0 ? Math.round(90 * per / top) : 0}px"></span></td></tr>`).join("") +
-    `</tbody></table><p class="hint">Setup A scores ${fmt(p0, 1)} of 450 dynamic points with the fastest-car times above. Negative Δs means faster. Efficiency (75 points) is not counted yet.</p>`;
+    `</tbody></table><p class="hint">Setup A scores ${fmt(p0, 1)} of 450 dynamic points with the fastest-car times above. Negative Δs means faster. Efficiency (75 points) is not counted yet.</p>` +
+    `<div class="cost-split">${costChart(R)}<div class="pkg"><h3 class="lsub">Budget planner</h3><div class="sweep-ctl"><label>Money £ <input id="budMoney" type="number" min="0" step="250" value="${budget.money}"></label><label>Build time h <input id="budHours" type="number" min="0" step="5" value="${budget.hours}"></label></div><div id="pkgOut"></div></div></div>`;
+  drawPackage();
+}
+const budget = { money: 4000, hours: 100 };
+
+// Points vs cost chart: one dot per upgrade; dashed lines join every cost/points pair
+// with the same value (points per unit of cost), so dots above a line beat that value.
+function costChart(R) {
+  const rows = R.rows, rb = R.rb, W = 560, H = 300, L = 52, Rm = 16, T = 26, B = 42;
+  if (!rows.length) return "";
+  const xmax = Math.max(1, ...rows.map((r) => rb.per(r.u))) * 1.15;
+  const ylo = Math.min(0, ...rows.map((r) => r.dp)), yhi = Math.max(0.5, ...rows.map((r) => r.dp)) * 1.2;
+  const X = (v) => L + (v / xmax) * (W - L - Rm), Y = (v) => T + (1 - (v - ylo) / (yhi - ylo)) * (H - T - B);
+  const nice = (m) => { const e = 10 ** Math.floor(Math.log10(m)); return [1, 2, 5, 10].map((k) => k * e).find((k) => m / k <= 5); };
+  const xs = nice(xmax), ys = nice(yhi - ylo);
+  let g = "";
+  for (let v = 0; v <= xmax; v += xs) g += `<line x1="${X(v)}" x2="${X(v)}" y1="${T}" y2="${H - B}" class="grid"/><text x="${X(v)}" y="${H - B + 16}" text-anchor="middle">${+(v * (rankBy === "money" ? 1000 : 10)).toFixed(0)}</text>`;
+  for (let v = Math.ceil(ylo / ys) * ys; v <= yhi; v += ys) g += `<line x1="${L}" x2="${W - Rm}" y1="${Y(v)}" y2="${Y(v)}" class="grid${Math.abs(v) < 1e-9 ? " zero" : ""}"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${+v.toFixed(1)}</text>`;
+  const best = Math.max(...rows.map((r) => r.per));
+  const vals = [best, best / 2, best / 4].filter((v) => v > 0);
+  for (const v of vals) { const x2 = Math.min(xmax, yhi / v), y2 = v * x2; g += `<line x1="${X(0)}" y1="${Y(0)}" x2="${X(x2)}" y2="${Y(y2)}" class="iso"/><text x="${X(x2) + 3}" y="${Y(y2) - 4}" text-anchor="${X(x2) > W - 80 ? "end" : "start"}" class="isol">${fmt(v, 2)}</text>`; }
+  const boxes = [];
+  const dots = rows.map((r) => {
+    const x = X(rb.per(r.u)), y = Y(r.dp), w = 6.4 * r.u.name.length, left = x + 10 + w > W - Rm;
+    const x0 = left ? x - 10 - w : x + 10;
+    // simple label placement: beside the dot, else above it, else below it, whichever is clear
+    let ly = [y + 4, y - 12, y + 20].find((cy) => !boxes.some((q) => x0 < q[2] && x0 + w > q[0] && Math.abs(cy - q[1]) < 13)) ?? y + 4;
+    boxes.push([x0, ly, x0 + w]);
+    return `<g class="dot"><circle cx="${x}" cy="${y}" r="6"/><circle cx="${x}" cy="${y}" r="14" class="hit"><title>${esc(r.u.name)}: ${signed(r.dp, 1)} points for £${r.u.cost} and ${r.u.hours} h (${fmt(r.per, 2)} per ${rb.unit})</title></circle><text x="${x0}" y="${ly}" class="dl">${esc(r.u.name)}</text></g>`;
+  }).join("");
+  return `<figure class="cchart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Points gained against cost for each upgrade">${g}${dots}
+    <text x="${(L + W - Rm) / 2}" y="${H - 6}" text-anchor="middle" class="ax">${rankBy === "money" ? "Cost, £" : "Build time, h"}</text>
+    <text x="14" y="${(T + H - B) / 2}" text-anchor="middle" class="ax" transform="rotate(-90 14 ${(T + H - B) / 2})">Points gained</text></svg>
+    <figcaption>Higher and further left is better value. Dashed lines join equal value, labelled in points per ${rb.unit}: the steepest goes through the best upgrade, the others are half and a quarter of it.</figcaption></figure>`;
+}
+
+// Budget planner: the set of upgrades that gains the most points without going over either
+// budget. Chosen by adding up each upgrade's own gain (every combination is tried, so it is
+// exact for that sum), then the whole package is simulated together, because upgrades can
+// help or undercut each other (for example less mass and more downforce both use the same
+// battery energy budget in endurance).
+let pkgRun = null;
+function bestPackage(R, money, hours) {
+  const rows = R.rows.slice(0, 14);                                      // 2^14 combinations at most
+  let best = { pts: 0, mask: 0 };
+  for (let m = 1; m < 1 << rows.length; m++) {
+    let c = 0, h = 0, p = 0;
+    rows.forEach((r, i) => { if (m & (1 << i)) { c += r.u.cost; h += r.u.hours; p += r.dp; } });
+    if (c <= money && h <= hours && p > best.pts) best = { pts: p, mask: m, cost: c, hours: h };
+  }
+  best.items = rows.filter((_, i) => best.mask & (1 << i));
+  return best;
+}
+function drawPackage() {
+  const R = costResults(), el = $("pkgOut"); if (!R || !el) return;
+  const money = +$("budMoney").value, hours = +$("budHours").value, pk = bestPackage(R, money, hours);
+  const key = pk.items.map((r) => r.u.id).join(",");
+  if (!pk.items.length) { el.innerHTML = `<p class="hint">No upgrade fits inside £${money} and ${hours} h while gaining points.</p>`; return; }
+  const sim = pkgRun && pkgRun.key === key && !costStale ? pkgRun : null;
+  const capped = sim ? EVENTS.filter((ev) => sim.runs[ev.id].finished && sim.runs[ev.id].time < ev.best).map((ev) => ev.name.toLowerCase()).join(" and ") : "";
+  el.innerHTML = `<table class="ctab"><thead><tr><th>Best package within £${money.toLocaleString("en-GB")} and ${hours} h</th><th>Cost, £</th><th>Build, h</th><th>Δ points</th></tr></thead><tbody>` +
+    pk.items.map((r) => `<tr><td>${esc(r.u.name)}</td><td>${r.u.cost}</td><td>${r.u.hours}</td><td>${signed(r.dp, 1)}</td></tr>`).join("") +
+    `<tr><td><b>Sum of the parts</b></td><td><b>${pk.cost}</b></td><td><b>${pk.hours}</b></td><td><b>${signed(pk.pts, 1)}</b></td></tr>` +
+    `<tr><td><b>Simulated together</b>${sim ? `<br><span class="delta">${EVENTS.map((ev, k) => `${ev.name} ${signed(sim.dt[k], 2)} s`).join(", ")}</span>` : ""}</td><td></td><td></td><td>${sim ? `<b>${signed(sim.dp, 1)}</b>` : `<button class="ghost small" id="pkgRun">Simulate this package</button>`}</td></tr></tbody></table>` +
+    (sim ? `<p class="hint">Together the package gains ${fmt(sim.dp, 1)} points against ${fmt(pk.pts, 1)} from adding up the parts, ${capped ? "but part of the difference is the points formula, not physics: the package beats the fastest-car time typed above in " + capped + ", and no event pays more than full points for that" : "so the upgrades " + (Math.abs(sim.dp - pk.pts) < 0.15 ? "barely interact" : sim.dp > pk.pts ? "help each other" : "partly cancel each other out")}. That is ${fmt(sim.dp / (pk.cost / 1000), 2)} points per £1,000 and ${fmt(sim.dp / (pk.hours / 10), 2)} per 10 build hours.</p>` : "");
+}
+async function runPackage() {
+  const R = costResults(), pk = bestPackage(R, +$("budMoney").value, +$("budHours").value), btn = $("pkgRun");
+  if (btn) { btn.disabled = true; btn.textContent = "Simulating…"; }
+  const dcar = {}; for (const r of pk.items) for (const [k, d] of Object.entries(r.u.dcar)) dcar[k] = (dcar[k] || 0) + d;
+  const setup = applyUpgrade(costRows[0].setup, dcar), runs = {};
+  await Promise.all(EVENTS.map((ev) => runEvent(ev, setup).then((r) => (runs[ev.id] = r))));
+  const base = costRows[0].runs;
+  pkgRun = { key: pk.items.map((r) => r.u.id).join(","), runs, dp: totalPoints(runs) - totalPoints(base), dt: EVENTS.map((ev) => runs[ev.id].time - base[ev.id].time) };
+  drawPackage();
 }
 
 // ---------- tracks: picker, distance, drawn layouts ----------
@@ -1511,6 +1586,8 @@ function wire() {
   $("upgEdit").addEventListener("change", editUpgrades);
   $("upgEdit").addEventListener("click", (e) => { if (e.target.closest("button")) editUpgrades(e); });
   $("rankBy").onchange = (e) => { rankBy = e.target.value; drawCost(); };
+  $("costOut").addEventListener("input", (e) => { if (e.target.id === "budMoney" || e.target.id === "budHours") { budget[e.target.id === "budMoney" ? "money" : "hours"] = +e.target.value || 0; drawPackage(); } });
+  $("costOut").addEventListener("click", (e) => { if (e.target.id === "pkgRun") runPackage().catch((err) => { $("pkgOut").textContent = "Could not simulate: " + err.message; }); });
   $("ptsRun").onclick = () => runPoints().catch((err) => { $("ptsOut").textContent = "Could not calculate: " + err.message; $("ptsRun").disabled = false; });
   $("ptsOut").addEventListener("change", (e) => { const ev = EVENTS.find((q) => q.id === e.target.dataset.ev); if (ev && +e.target.value > 0) { ev.best = +e.target.value; drawPoints(); drawCost(); } });
   $("tabA").onclick = () => { state.active = "A"; fillForm(); renderAll(); };
