@@ -184,13 +184,14 @@
 
     <div class="card">
       <div class="card-head"><h2>Formula Student points</h2><button id="ptsRun" class="primary">Calculate points</button></div>
-      <p class="sub">Runs skidpad, acceleration, autocross and endurance with the current setup and scores them the way the competition does: most of each event's points depend on how close you are to the fastest car, and a few are for finishing. Type in the fastest times from a real results sheet; the figures shown first are placeholders. Efficiency (75 points) and the static events are not included.</p>
+      <p class="sub">Runs skidpad, acceleration, autocross and endurance with the current setup and scores them the way the competition does: most of each event's points depend on how close you are to the fastest car, and a few are for finishing. Type in the fastest times from a real results sheet; the figures shown first are placeholders. If the car would run its battery flat before 22 km, endurance is run at the highest power limit (to 1 kW) that still finishes, as teams do; the limit used is shown under the time. Efficiency (75 points) and the static events are not included.</p>
       <div id="ptsOut"></div>
     </div>
 
     <div class="card" id="costCard">
-      <div class="card-head"><h2>Points for the money</h2><button id="costRun" class="primary">Rank these upgrades</button></div>
-      <p class="sub">For each upgrade, runs all four dynamic events with and without it on Setup A, works out the points gained, and divides by what it costs: <b>points per £1,000</b>. That ranks upgrades on value, not just lap time. Costs and changes below are examples; type your own. A change only gains points if the simulator models its effect, so treat a near-zero result for something like dampers as a limit of the model, not proof the part is useless. Uses the fastest-car times typed in the points card above.</p>
+      <div class="card-head"><h2>Points for the money</h2><div class="sweep-ctl"><label>Rank by <select id="rankBy"><option value="money">points per £1,000</option><option value="hours">points per 10 build hours</option></select></label><button id="costRun" class="primary">Rank these upgrades</button></div></div>
+      <p class="sub">For each upgrade, runs all four dynamic events with and without it on Setup A, works out the points gained, and divides by what it costs: <b>points per £1,000</b>. That ranks upgrades on value, not just lap time. Each upgrade has two costs, money and build time, and you can rank by either. Weight is not treated as a cost: put a mass change in the upgrade and the simulator works out what it is worth. Every upgrade, change and cost below is a made-up example; edit them, add your own, and they are kept in this browser. Changing a cost re-ranks straight away; changing what an upgrade does needs a new run. A change only gains points if the simulator models its effect, so treat a near-zero result for something like dampers as a limit of the model, not proof the part is useless. Uses the fastest-car times typed in the points card above.</p>
+      <div id="upgEdit"></div>
       <div id="costOut"></div>
     </div>
 
