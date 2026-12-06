@@ -64,6 +64,7 @@
       <button data-v="car">Car</button>
       <button data-v="susp">Suspension forces</button>
       <button data-v="lap">Lap analysis</button>
+      <button data-v="viewer">Results viewer</button>
       <button data-v="studies">Studies and points</button>
       <button data-v="sims">Simulators</button>
     </nav>
@@ -95,6 +96,21 @@
       <div id="suCharts"></div>
       <div id="suWorst"></div>
       <p class="hint" id="suNote"></p>
+    </div>
+
+    <div class="card" id="viewerCard" data-view="viewer">
+      <div class="card-head"><h2>Results viewer</h2><div class="seg subtabs" id="vwX"><button data-x="dist" class="on">Distance</button><button data-x="time">Time</button></div></div>
+      <p class="sub">Every stored run, from any simulator, read through the same run file. Pick a run and, if you like, a second one to compare (dashed). Choose channels from the list or a quick set; channels with the same unit share a plot, and all plots share the x axis. Hover to read every trace at one point.</p>
+      <div class="vw-grid">
+        <div class="vw-ctl">
+          <label>Run <select id="vwRun"></select></label>
+          <label>Compare with <select id="vwCmp"></select></label>
+          <h3>Quick sets</h3><div class="vw-quick" id="vwQuick"></div>
+          <h3>Channels</h3><label>Group <select id="vwGroup"></select></label>
+          <div class="vw-list" id="vwList"></div>
+        </div>
+        <div><p class="vw-sum" id="vwSum"></p><p class="hint" id="vwEmpty" hidden>Pick at least one channel.</p><div id="vwPlots"></div></div>
+      </div>
     </div>
 
     <div class="card" id="overviewCard" data-view="overview">

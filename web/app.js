@@ -5,6 +5,7 @@ import { readLayouts, writeLayouts, layoutId, geometry, openBuilder, CONE } from
 import { BACKENDS, CAPS, LOCAL_SERVER, probe, toRunFile, runFileCsv } from "./backends.js";
 import { rate } from "./correlation.js";
 import { stamp, badge, status } from "./status.js";
+import { info, QUICK, onTime } from "./viewer.js";
 import { corner, pose, angles, links, linkForces, motionRatio, LINKS, LINKS_REAR } from "./suspension.js";
 import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, TYRE, G } from "./carmaps.js";
 
@@ -241,8 +242,9 @@ function drawLineChart(cv, o) {
   for (const s of o.series) {
     ctx.strokeStyle = s.colour; ctx.beginPath();
     let pen = false;
+    if (s.dash) ctx.setLineDash(s.dash);
     s.data.forEach((v, i) => { if (isNaN(v)) { pen = false; return; } pen ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)); pen = true; });
-    ctx.stroke();
+    ctx.stroke(); ctx.setLineDash([]);
     if (o.dots) { ctx.fillStyle = s.colour; s.data.forEach((v, i) => { ctx.beginPath(); ctx.arc(X(i), Y(v), 2.5, 0, 7); ctx.fill(); }); }
   }
   if (o.cursor != null && o.cursor < n) {
@@ -685,7 +687,7 @@ function drawBadges() {
   drawLibrary();
 }
 
-function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); drawCar(); drawSusp(); }
+function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); drawCar(); drawSusp(); drawViewer(); }
 
 // ---------- running the simulation ----------
 function schedule(delay = 300) { clearTimeout(runTimer); runTimer = setTimeout(runNow, delay); }
@@ -1329,7 +1331,7 @@ async function pollJob(job) {
       local.runs.unshift(run); local.runs = local.runs.slice(0, RUNS_MAX);
       if (!local.ref || !runById(local.ref)) local.ref = run.id;
       local.view = run.id; local.cursor = null; local.corner = null;
-      saveRuns(); drawLocal();
+      saveRuns(); drawLocal(); drawViewer();
     }
     drawJobs();
   } catch (err) { job.state = "failed"; job.error = `Lost contact with the local server: ${err.message}`; drawJobs(); }
@@ -1976,6 +1978,95 @@ function wireSusp() {
   cv.addEventListener("wheel", (e) => { e.preventDefault(); su.zoom = Math.max(0.5, Math.min(3, su.zoom * (e.deltaY < 0 ? 1.1 : 0.9))); drawSusp(); }, { passive: false });
 }
 
+// ---------- Results Viewer ----------
+// Any stored run, from any simulator, read only through the common run file:
+// pick a run (and optionally a second to compare), pick channels or a quick set,
+// and they are stacked one plot per unit on a shared distance or time axis.
+const vw = { run: "now-A", cmp: "", x: "dist", chans: new Set(["vCar", "gLat", "gLong"]), group: "All", cursor: null };
+const rfCache = new WeakMap(), blFull = {};
+function pyRunFile(res, key) {
+  if (!rfCache.has(res)) rfCache.set(res, toRunFile(res, { backend: "python (in-page engine)", car: state.setups[key].car, cond: state.setups[key].cond }));
+  return rfCache.get(res);
+}
+function viewerRuns() {
+  const out = [], tn = (id) => (state.tracks[id] ? state.tracks[id].name : id);
+  for (const k of ["A", "B"]) { const r = state.results[k]; if (r && (k === "A" || state.compare)) out.push({ id: `now-${k}`, label: `Setup ${k} · ${tn(r.track_id)} · ${fmtTime(r.lap_time)} s (on screen now)`, rf: pyRunFile(r, k) }); }
+  for (const ev of EVENTS) { const r = blFull[ev.id]; if (r) out.push({ id: `bl-${ev.id}`, label: `Baseline · ${ev.name} · Setup A · ${fmtTime(r.lap_time)} s`, rf: pyRunFile(r, "A") }); }
+  for (const r of local.runs) out.push({ id: `lib-${r.id}`, label: `Team sims · ${runLabel(r)} · ${new Date(r.created).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}`, rf: r.rf });
+  return out;
+}
+const fileUnit = (rf, name) => { const c = (rf.header.channels || []).find((q) => q.name === name); return c && c.unit; };
+function drawViewer() {
+  if (!state.schema || view !== "viewer") return;
+  const runs = viewerRuns(), C = LCOL();
+  if (!runs.some((r) => r.id === vw.run)) vw.run = runs[0] ? runs[0].id : "";
+  if (vw.cmp && (!runs.some((r) => r.id === vw.cmp) || vw.cmp === vw.run)) vw.cmp = "";
+  const main = runs.find((r) => r.id === vw.run), cmp = runs.find((r) => r.id === vw.cmp);
+  const opt = (r, sel) => `<option value="${r.id}"${r.id === sel ? " selected" : ""}>${esc(r.label)}</option>`;
+  $("vwRun").innerHTML = runs.map((r) => opt(r, vw.run)).join("") || `<option>No runs yet</option>`;
+  $("vwCmp").innerHTML = `<option value="">None</option>` + runs.filter((r) => r.id !== vw.run).map((r) => opt(r, vw.cmp)).join("");
+  document.querySelectorAll("#vwX [data-x]").forEach((b) => b.classList.toggle("on", b.dataset.x === vw.x));
+  if (!main) { $("vwPlots").innerHTML = `<p class="hint">No runs yet: wait for the lap to finish, or run the baseline or a team sim.</p>`; return; }
+  const rf = main.rf, have = Object.keys(rf.channels).filter((k) => !["sLap"].includes(k));
+  const infos = have.map((k) => info(k, fileUnit(rf, k))), groups = ["All", ...new Set(infos.map((i) => i.group))];
+  if (!groups.includes(vw.group)) vw.group = "All";
+  $("vwQuick").innerHTML = QUICK.map(([nm, list]) => `<button class="ghost" data-q="${esc(nm)}"${list.some((c) => have.includes(c)) ? "" : " disabled"}>${nm}</button>`).join("");
+  $("vwGroup").innerHTML = groups.map((g) => `<option${g === vw.group ? " selected" : ""}>${esc(g)}</option>`).join("");
+  $("vwList").innerHTML = infos.filter((i) => vw.group === "All" || i.group === vw.group).map((i) => `<label><input type="checkbox" data-ch="${esc(i.name)}"${vw.chans.has(i.name) ? " checked" : ""}> ${esc(i.label)} <small>${esc(i.unit)}</small></label>`).join("");
+  // x axis: distance (by share of the lap, so two laps of slightly different length line up) or time
+  const n0 = rf.channels[have[0]].length, ds = rf.channels.sLap ? rf.channels.sLap[1] - rf.channels.sLap[0] : 1;
+  const tMain = rf.channels.tLap, tCmp = cmp && cmp.rf.channels.tLap;
+  const timeOk = !!tMain && (!cmp || !!tCmp);
+  if (!timeOk) vw.x = "dist";
+  const dt = 0.05, nT = timeOk ? Math.ceil(Math.max(tMain[tMain.length - 1], tCmp ? tCmp[tCmp.length - 1] : 0) / dt) + 1 : 0;
+  const n = vw.x === "time" ? nT : n0, dx = vw.x === "time" ? dt : ds;
+  const get = (r, name) => { const y = r.rf.channels[name]; if (!y) return null;
+    if (vw.x === "time") return onTime(r.rf.channels.tLap, y, dt, nT);
+    return r === main ? y : resampleTo(y, n0); };
+  const sel = infos.filter((i) => vw.chans.has(i.name));
+  const byUnit = new Map(); for (const i of sel) { if (!byUnit.has(i.unit)) byUnit.set(i.unit, []); byUnit.get(i.unit).push(i); }
+  const palette = [C.a, C.b, C.c, C.d, C.e, C.f];
+  const host = $("vwPlots"), defs = [...byUnit].map(([u, list]) => ({ key: "u_" + u, unit: u, list }));
+  host.querySelectorAll(".chart").forEach((el) => { if (!defs.some((d) => d.key === el.dataset.id)) el.remove(); });
+  if (!defs.length) host.insertAdjacentHTML("afterbegin", "");
+  $("vwEmpty").hidden = defs.length > 0;
+  defs.forEach((d, idx) => {
+    const series = [], keys = [];
+    d.list.forEach((i, j) => {
+      const col = palette[(sel.indexOf(i)) % palette.length];
+      const a = get(main, i.name); if (a) { series.push({ data: a.map((v) => v * i.k), colour: col }); keys.push(i.label); }
+      if (cmp) { const b = get(cmp, i.name); if (b) { series.push({ data: b.map((v) => v * i.k), colour: col, dash: [5, 4] }); keys.push(`${i.label} (compare)`); } }
+    });
+    const el = chartBlock(host, d.key, `In ${d.unit || "no unit"}`), cv = el.querySelector("canvas");
+    host.appendChild(el);          // keep the plots in the order of the channel list, so the last one carries the x axis
+    chartKeys(el, { keys, series });
+    drawLineChart(cv, { n, series, xlabels: idx === defs.length - 1, dx, cursor: vw.cursor, zero: series.some((s) => s.data.some((v) => v < 0)), xfmt: (t) => String(+t.toFixed(1)) });
+    const i = vw.cursor;
+    el.querySelector("em").textContent = i == null || i >= n ? "" : `${vw.x === "time" ? fmt(i * dt, 2) + " s" : fmt(i * ds, 0) + " m"}:  ` + series.map((s, k) => `${keys[k].replace(" (compare)", "′")} ${fmt(s.data[i], 2)}`).join("   ");
+    if (!cv._wired) { cv._wired = true;
+      cv.addEventListener("mousemove", (e) => { const j = cv._idx(e.clientX); vw.cursor = j >= 0 ? j : null; drawViewer(); });
+      cv.addEventListener("mouseleave", () => { vw.cursor = null; drawViewer(); }); }
+  });
+  const h = rf.header, sc = rf.scalars || {};
+  const lt = h.lap_time_s ?? sc.tbresim_lap_time_s ?? sc.lap_time_s;
+  $("vwSum").innerHTML = `<b>${esc(state.tracks[h.track] ? state.tracks[h.track].name : h.track)}</b> · ${esc(h.backend)} · lap ${lt != null ? fmtTime(lt) + " s" : "–"} · ${have.length} channels` +
+    (cmp ? ` · compared with <b>${esc(cmp.label)}</b> (dashed)${cmp.rf.header.track !== h.track ? ` <span class="bad">different track: traces line up by share of the lap only</span>` : ""}` : "") +
+    (vw.x === "time" ? ` · x: time, s` : ` · x: distance, m`);
+}
+function wireViewer() {
+  const card = $("viewerCard");
+  card.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.id === "vwRun") { vw.run = t.value; vw.cursor = null; } else if (t.id === "vwCmp") vw.cmp = t.value; else if (t.id === "vwGroup") vw.group = t.value;
+    else if (t.dataset.ch) t.checked ? vw.chans.add(t.dataset.ch) : vw.chans.delete(t.dataset.ch); else return;
+    drawViewer();
+  });
+  card.addEventListener("click", (e) => {
+    const q = e.target.closest("[data-q]"); if (q) { vw.chans = new Set(QUICK.find((x) => x[0] === q.dataset.q)[1]); drawViewer(); return; }
+    const x = e.target.closest("[data-x]"); if (x) { vw.x = x.dataset.x; vw.cursor = null; drawViewer(); }
+  });
+}
+
 // ---------- overview: baseline results ----------
 // The four dynamic events on Setup A, kept in this browser with a stamp of the setup
 // they were run on, so each row says whether it is current.
@@ -1990,6 +2081,7 @@ async function runBaseline(ids) {
     const ev = EVENTS.find((e) => e.id === id);
     try {
       const r = await runEvent(ev, setup);
+      blFull[id] = r;
       baseline[id] = { time: r.time, finished: r.finished, capKw: r.capKw || null, energy: r.energy_kwh, laps: r.laps, st: stamp(deps) };
     } catch (err) { baseline[id] = { error: err.message, st: stamp(deps) }; }
     blBusy.delete(id); saveBaseline(); drawBaseline(); drawConfig();
@@ -2086,7 +2178,7 @@ function wire() {
   $("carCard").addEventListener("click", (e) => { const b = e.target.closest("[data-mv]"); if (b) { [manv.v, manv.ay, manv.ax] = b.dataset.mv.split(",").map(Number); drawCar(); } });
   $("form").addEventListener("input", () => setTimeout(drawCar));      // after the form has stored the new value
   $("form").addEventListener("toggle", (e) => { if (view !== "car" || !e.target.open) return; const g = e.target.querySelector("summary").textContent; const t = Object.keys(CAR_TABS).find((k) => CAR_TABS[k].groups[0] === g); if (t && t !== carTab) setCarTab(t, true); }, true);
-  wireSusp();
+  wireSusp(); wireViewer();
   $("form").addEventListener("input", () => setTimeout(drawSusp));
   $("views").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b) showView(b.dataset.v); };
   $("blRunAll").onclick = () => runBaseline(EVENTS.map((e) => e.id));
@@ -2121,7 +2213,7 @@ function wire() {
   map.addEventListener("mouseleave", () => setCursor(null));
   map.addEventListener("click", (e) => mapPointer(e, true));
   $("ctable").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-n]"); if (tr) selectCorner(+tr.dataset.n); });
-  window.addEventListener("resize", () => { drawCar(); drawSusp(); drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
+  window.addEventListener("resize", () => { drawCar(); drawSusp(); drawViewer(); drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
 }
 
 wire(); wirePicker(); initEngines(); showView("overview");
