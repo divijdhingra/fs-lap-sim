@@ -773,11 +773,29 @@ function eventPoints(ev, t, best, finished) {
   const tmax = ev.tmaxK * best, tt = Math.min(Math.max(t, best), tmax);    // capped at the slowest scoring time
   return ev.max * (ev.base + (1 - ev.base) * Math.min(1, ev.f(tmax / tt)));
 }
+// Endurance strategy: a car that runs flat out may empty its battery before 22 km and score
+// nothing. Teams turn the power limit down until the battery lasts, so the points tools do the
+// same: keep the setup's own limit if it finishes, otherwise find (to 1 kW) the highest limit
+// that does. Only the power limit changes; lift-and-coast and regen stay as set.
+async function runEvent(ev, setup) {
+  const r = await ask(ev.track, setup);
+  if (ev.id !== "endu" || r.finished) return r;
+  let hi = Math.round(setup.cond.power_cap), lo = 5, best = null;      // hi does not finish
+  const at = async (kw) => { const s = clone(setup); s.cond.power_cap = kw; const q = await ask(ev.track, s); q.capKw = kw; return q; };
+  const floor = await at(lo);
+  if (!floor.finished) return r;                                          // cannot finish at any limit
+  best = floor;
+  while (hi - lo > 1) {
+    const mid = Math.round((lo + hi) / 2), q = await at(mid);
+    if (q.finished) { lo = mid; best = q; } else hi = mid;
+  }
+  return best;
+}
 let pointRuns = null;
 async function runPoints() {
   const btn = $("ptsRun"); btn.disabled = true; $("ptsOut").innerHTML = `<p class="sub">Running all four events…</p>`;
   const keys = state.compare ? ["A", "B"] : ["A"];
-  const res = await Promise.all(keys.flatMap((k) => EVENTS.map((ev) => ask(ev.track, state.setups[k]).then((r) => [k, ev.id, r]))));
+  const res = await Promise.all(keys.flatMap((k) => EVENTS.map((ev) => runEvent(ev, state.setups[k]).then((r) => [k, ev.id, r]))));
   pointRuns = {}; for (const [k, id, r] of res) (pointRuns[k] ||= {})[id] = r;
   btn.disabled = false; drawPoints();
 }
@@ -787,7 +805,7 @@ function drawPoints() {
   let html = `<table class="ctab"><thead><tr><th></th><th>Fastest car in the field, s</th>${keys.map((k) => `<th><i class="sw ${k.toLowerCase()}"></i> ${k} time, s</th><th>${k} points</th>`).join("")}<th>Maximum</th></tr></thead><tbody>`;
   for (const ev of EVENTS) {
     html += `<tr><td>${ev.name}</td><td><input class="best" type="number" step="0.01" data-ev="${ev.id}" value="${ev.best}"></td>`;
-    for (const k of keys) { const r = pointRuns[k][ev.id], p = eventPoints(ev, r.time, ev.best, r.finished); tot[k] += p; html += `<td>${r.finished ? fmtTime(r.time) : "did not finish"}</td><td>${fmt(p, 1)}</td>`; }
+    for (const k of keys) { const r = pointRuns[k][ev.id], p = eventPoints(ev, r.time, ev.best, r.finished); tot[k] += p; html += `<td>${r.finished ? fmtTime(r.time) : "did not finish"}${r.capKw ? `<br><span class="delta">at ${r.capKw} kW</span>` : ""}</td><td>${fmt(p, 1)}</td>`; }
     html += `<td>${ev.max}</td></tr>`;
   }
   html += `<tr><td><b>Total</b></td><td></td>${keys.map((k) => `<td></td><td><b>${fmt(tot[k], 1)}</b></td>`).join("")}<td>450</td></tr></tbody></table>`;
@@ -815,7 +833,7 @@ async function runCost() {
   }));
   let done = 0; const total = all.length * EVENTS.length;
   out.innerHTML = `<p class="sub">Running ${total} event simulations…</p>`;
-  const res = await Promise.all(all.flatMap((u, i) => EVENTS.map((ev) => ask(ev.track, u.setup).then((r) => { out.innerHTML = `<p class="sub">Running event simulations: ${++done} of ${total}…</p>`; return [i, ev.id, r]; }))));
+  const res = await Promise.all(all.flatMap((u, i) => EVENTS.map((ev) => runEvent(ev, u.setup).then((r) => { out.innerHTML = `<p class="sub">Running event simulations: ${++done} of ${total}…</p>`; return [i, ev.id, r]; }))));
   const runs = all.map(() => ({})); for (const [i, id, r] of res) runs[i][id] = r;
   costRows = all.map((u, i) => ({ ...u, runs: runs[i] }));
   btn.disabled = false; drawCost();
@@ -829,7 +847,7 @@ function drawCost() {
   }).sort((a, b) => b.per - a.per);
   const top = Math.max(1e-9, ...rows.map((r) => r.per));
   $("costOut").innerHTML = `<table class="ctab"><thead><tr><th>Upgrade</th><th>Cost, £</th>${EVENTS.map((ev) => `<th>${ev.name}, Δs</th>`).join("")}<th>Δ points</th><th>Points per £1,000</th></tr></thead><tbody>` +
-    rows.map(({ u, i, dp, dt, per }) => `<tr><td>${esc(u.name)}<br><span class="delta">${esc(u.note)}</span></td><td><input class="cost" type="number" min="0" step="50" data-i="${i}" value="${u.cost}"></td>${dt.map((d, k) => `<td>${u.runs[EVENTS[k].id].finished ? signed(d, 2) : "did not finish"}</td>`).join("")}<td>${signed(dp, 1)}</td><td><b>${fmt(per, 2)}</b><span class="vbar" style="width:${per > 0 ? Math.round(90 * per / top) : 0}px"></span></td></tr>`).join("") +
+    rows.map(({ u, i, dp, dt, per }) => `<tr><td>${esc(u.name)}<br><span class="delta">${esc(u.note)}</span></td><td><input class="cost" type="number" min="0" step="50" data-i="${i}" value="${u.cost}"></td>${dt.map((d, k) => { const q = u.runs[EVENTS[k].id]; return `<td>${q.finished ? signed(d, 2) : "did not finish"}${q.capKw ? `<br><span class="delta">at ${q.capKw} kW</span>` : ""}</td>`; }).join("")}<td>${signed(dp, 1)}</td><td><b>${fmt(per, 2)}</b><span class="vbar" style="width:${per > 0 ? Math.round(90 * per / top) : 0}px"></span></td></tr>`).join("") +
     `</tbody></table><p class="hint">Setup A scores ${fmt(p0, 1)} of 450 dynamic points with the fastest-car times above. Negative Δs means faster. Efficiency (75 points) is not counted yet.</p>`;
 }
 
