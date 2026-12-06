@@ -189,8 +189,9 @@
     </div>
 
     <div class="card" id="costCard">
-      <div class="card-head"><h2>Points for the money</h2><button id="costRun" class="primary">Rank these upgrades</button></div>
-      <p class="sub">For each upgrade, runs all four dynamic events with and without it on Setup A, works out the points gained, and divides by what it costs: <b>points per £1,000</b>. That ranks upgrades on value, not just lap time. Costs and changes below are examples; type your own. A change only gains points if the simulator models its effect, so treat a near-zero result for something like dampers as a limit of the model, not proof the part is useless. Uses the fastest-car times typed in the points card above.</p>
+      <div class="card-head"><h2>Points for the money</h2><div class="sweep-ctl"><label>Rank by <select id="rankBy"><option value="money">points per £1,000</option><option value="hours">points per 10 build hours</option></select></label><button id="costRun" class="primary">Rank these upgrades</button></div></div>
+      <p class="sub">For each upgrade, runs all four dynamic events with and without it on Setup A, works out the points gained, and divides by what it costs: <b>points per £1,000</b>. That ranks upgrades on value, not just lap time. Each upgrade has two costs, money and build time, and you can rank by either. Weight is not treated as a cost: put a mass change in the upgrade and the simulator works out what it is worth. Every upgrade, change and cost below is a made-up example; edit them, add your own, and they are kept in this browser. Changing a cost re-ranks straight away; changing what an upgrade does needs a new run. A change only gains points if the simulator models its effect, so treat a near-zero result for something like dampers as a limit of the model, not proof the part is useless. Uses the fastest-car times typed in the points card above.</p>
+      <div id="upgEdit"></div>
       <div id="costOut"></div>
     </div>
 

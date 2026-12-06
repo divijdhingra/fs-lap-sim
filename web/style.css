@@ -294,3 +294,15 @@ form details[open] summary::after { content: "–"; }
 .local-table.lib td:nth-child(-n+3), .local-table.lib th:nth-child(-n+3) { text-align: center; }
 @media (max-width: 900px) { .lviews { grid-template-columns: 1fr; } }
 .local-table.lib td:nth-child(4), .local-table.lib th:nth-child(4) { text-align: left; }
+/* upgrade list editor (points for the money) */
+.ctab.upg td { vertical-align: top; }
+.ctab.upg td:nth-child(2), .ctab.upg th:nth-child(2) { text-align: left; }
+.ctab.upg input.uname { width: 100%; min-width: 150px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; color: inherit; }
+.ctab.upg .chg { display: inline-flex; gap: 4px; align-items: center; margin: 0 8px 4px 0; }
+.ctab.upg select, .ctab.upg input.dval { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 4px; color: inherit; max-width: 210px; }
+.ctab.upg input.dval { width: 70px; text-align: right; }
+.ctab .x { background: none; border: 0; color: var(--ink3); cursor: pointer; font-size: 15px; padding: 0 4px; }
+.ctab .x:hover { color: var(--ink); }
+button.small { font-size: 12px; padding: 3px 8px; }
+.upg-ctl { display: flex; gap: 8px; margin: 6px 0 14px; }
+p.warn { color: #e0a43a; font-size: 13px; }

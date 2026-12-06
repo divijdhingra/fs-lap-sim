@@ -691,7 +691,7 @@ function onWorker(e) {
     for (const t of m.tracks) state.tracks[t.id] = t;
     for (const k of ["A", "B"]) state.setups[k] = { car: { ...m.schema.car }, cond: { ...m.schema.cond } };
     state.order = m.tracks.map((t) => t.id);
-    buildPicker(); buildForm(); initSweep();
+    buildPicker(); buildForm(); initSweep(); drawUpgradeEditor();
     $("preset").innerHTML = `<option value="">Choose…</option>` + m.schema.presets.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
     $("sources").innerHTML = m.tracks.map((t) => `<b>${t.name}:</b> ${t.source}`).join(" ");
     runNow();
@@ -813,41 +813,86 @@ function drawPoints() {
 }
 
 // ---------- points for the money ----------
-// Each upgrade is a set of changes to Setup A's car figures (added to the current value).
-// Costs are examples to be replaced with the team's own quotes.
-const UPGRADES = [
-  { name: "Carbon wheel rims", cost: 2400, note: "4 kg lighter", dcar: { mass_car: -4 } },
-  { name: "Bigger aero package", cost: 3000, note: "ClA +0.6 m², CdA +0.15 m², 2 kg heavier", dcar: { cl_a: 0.6, cd_a: 0.15, mass_car: 2 } },
-  { name: "Lower centre of gravity", cost: 1500, note: "CoG 20 mm lower (battery repack)", dcar: { cg_height: -0.02 } },
-  { name: "Stiffer anti-roll bars", cost: 400, note: "front and rear +50 N·m/deg", dcar: { arb_f: 50, arb_r: 50 } },
+// Each upgrade is a set of changes to Setup A's car figures (added to the current value), with
+// two costs: money (£) and build time (person-hours). Mass is not a cost here: a mass change
+// is one of the upgrade's changes, so its effect on lap time is simulated, not assumed.
+// The examples are made up and are meant to be replaced with the team's own quotes.
+const UPG_KEY = "fslap.upgrades.v1";
+const UPG_EXAMPLES = [
+  { name: "Carbon wheel rims", cost: 2400, hours: 10, dcar: { mass_car: -4 } },
+  { name: "Bigger aero package", cost: 3000, hours: 120, dcar: { cl_a: 0.6, cd_a: 0.15, mass_car: 2 } },
+  { name: "Lower centre of gravity", cost: 1500, hours: 60, dcar: { cg_height: -0.02 } },
+  { name: "Stiffer anti-roll bars", cost: 400, hours: 15, dcar: { arb_f: 50, arb_r: 50 } },
 ];
-let costRows = null;
+let UPGRADES = (() => { try { const u = JSON.parse(localStorage.getItem(UPG_KEY)); if (Array.isArray(u)) return u; } catch {} return clone(UPG_EXAMPLES); })();
+let upgId = 0; UPGRADES.forEach((u) => (u.id = ++upgId));
+const saveUpgrades = () => { try { localStorage.setItem(UPG_KEY, JSON.stringify(UPGRADES.map(({ id, ...u }) => u))); } catch {} };
+const RANK_BY = {
+  money: { label: "points per £1,000", per: (u) => u.cost / 1000, unit: "£1,000" },
+  hours: { label: "points per 10 build hours", per: (u) => u.hours / 10, unit: "10 h" },
+};
+let costRows = null, costStale = false, rankBy = "money";
 const totalPoints = (runs) => EVENTS.reduce((s, ev) => s + eventPoints(ev, runs[ev.id].time, ev.best, runs[ev.id].finished), 0);
+const changeText = (dcar) => Object.entries(dcar).map(([k, d]) => { const p = paramDef(k); return p ? `${p.label} ${signed(d, Math.max(0, -Math.floor(Math.log10(p.step))))} ${p.unit}` : k; }).join(", ");
+function applyUpgrade(base, dcar) {
+  const s = clone(base);
+  for (const [k, d] of Object.entries(dcar)) { const p = paramDef(k); if (p) s.car[k] = +Math.min(p.max, Math.max(p.min, s.car[k] + d)).toFixed(4); }
+  return s;
+}
+function drawUpgradeEditor() {
+  const opts = state.schema.groups.car.map((g) => `<optgroup label="${esc(g.name || g.title || "")}">${g.params.filter((p) => !p.options).map((p) => `<option value="${p.key}">${esc(p.label)}, ${esc(p.unit)}</option>`).join("")}</optgroup>`).join("");
+  $("upgEdit").innerHTML = `<table class="ctab upg"><thead><tr><th>Upgrade</th><th>What it changes on the car (added to Setup A)</th><th>Cost, £</th><th>Build time, h</th><th></th></tr></thead><tbody>` +
+    UPGRADES.map((u, i) => `<tr data-i="${i}"><td><input class="uname" value="${esc(u.name)}"></td><td>` +
+      Object.entries(u.dcar).map(([k, d]) => `<span class="chg"><select data-k="${k}">${opts.replace(`value="${k}"`, `value="${k}" selected`)}</select><input class="dval" type="number" step="any" value="${d}" data-k="${k}"><button class="x" data-del-chg="${k}" title="Remove this change">×</button></span>`).join("") +
+      `<button class="ghost small" data-add-chg>+ change</button></td><td><input class="cost" type="number" min="0" step="50" data-f="cost" value="${u.cost}"></td><td><input class="cost" type="number" min="0" step="1" data-f="hours" value="${u.hours}"></td><td><button class="x" data-del-upg title="Remove this upgrade">×</button></td></tr>`).join("") +
+    `</tbody></table><div class="upg-ctl"><button class="ghost small" id="upgAdd">+ Add an upgrade</button><button class="ghost small" id="upgReset">Back to the examples</button></div>`;
+}
+function editUpgrades(e) {
+  const tr = e.target.closest("tr[data-i]"), t = e.target;
+  if (t.id === "upgAdd") { UPGRADES.push({ id: ++upgId, name: "New upgrade", cost: 1000, hours: 20, dcar: { mass_car: -1 } }); }
+  else if (t.id === "upgReset") { UPGRADES = clone(UPG_EXAMPLES); UPGRADES.forEach((u) => (u.id = ++upgId)); }
+  else if (!tr) return;
+  else {
+    const u = UPGRADES[+tr.dataset.i];
+    if (t.matches("[data-del-upg]")) UPGRADES.splice(+tr.dataset.i, 1);
+    else if (t.matches("[data-add-chg]")) { const k = paramDef("mass_car") && !("mass_car" in u.dcar) ? "mass_car" : state.schema.groups.car.flatMap((g) => g.params).find((p) => !p.options && !(p.key in u.dcar)).key; u.dcar[k] = paramDef(k).step; }
+    else if (t.matches("[data-del-chg]")) delete u.dcar[t.dataset.delChg];
+    else if (t.matches(".uname")) { u.name = t.value; saveUpgrades(); drawCost(); return; }
+    else if (t.matches("[data-f]")) { if (+t.value >= 0) u[t.dataset.f] = +t.value; saveUpgrades(); drawCost(); return; }      // costs re-rank without re-running
+    else if (t.matches("select[data-k]")) { const d = u.dcar[t.dataset.k]; delete u.dcar[t.dataset.k]; u.dcar[t.value] = d; }
+    else if (t.matches(".dval")) { u.dcar[t.dataset.k] = +t.value || 0; }
+    else return;
+  }
+  saveUpgrades(); costStale = !!costRows; drawUpgradeEditor(); drawCost();
+}
 async function runCost() {
   const btn = $("costRun"), out = $("costOut");
   btn.disabled = true;
-  const base = clone(state.setups.A), all = [{ name: "Setup A as it is", setup: base }].concat(UPGRADES.map((u) => {
-    const s = clone(base);
-    for (const [k, d] of Object.entries(u.dcar)) { const p = paramDef(k); s.car[k] = +Math.min(p.max, Math.max(p.min, s.car[k] + d)).toFixed(4); }
-    return { ...u, setup: s };
-  }));
+  const base = clone(state.setups.A), all = [{ name: "Setup A as it is", setup: base }].concat(UPGRADES.map((u) => ({ id: u.id, setup: applyUpgrade(base, u.dcar) })));
   let done = 0; const total = all.length * EVENTS.length;
   out.innerHTML = `<p class="sub">Running ${total} event simulations…</p>`;
   const res = await Promise.all(all.flatMap((u, i) => EVENTS.map((ev) => runEvent(ev, u.setup).then((r) => { out.innerHTML = `<p class="sub">Running event simulations: ${++done} of ${total}…</p>`; return [i, ev.id, r]; }))));
   const runs = all.map(() => ({})); for (const [i, id, r] of res) runs[i][id] = r;
   costRows = all.map((u, i) => ({ ...u, runs: runs[i] }));
-  btn.disabled = false; drawCost();
+  costStale = false; btn.disabled = false; drawCost();
+}
+function costResults() {
+  if (!costRows) return null;
+  const base = costRows[0], p0 = totalPoints(base.runs), rb = RANK_BY[rankBy];
+  const rows = costRows.slice(1).map((c) => {
+    const u = UPGRADES.find((x) => x.id === c.id); if (!u) return null;
+    const dp = totalPoints(c.runs) - p0, dt = EVENTS.map((ev) => c.runs[ev.id].time - base.runs[ev.id].time);
+    const dpe = EVENTS.map((ev) => eventPoints(ev, c.runs[ev.id].time, ev.best, c.runs[ev.id].finished) - eventPoints(ev, base.runs[ev.id].time, ev.best, base.runs[ev.id].finished));
+    return { u, c, dp, dt, dpe, per: rb.per(u) > 0 ? dp / rb.per(u) : 0 };
+  }).filter(Boolean).sort((a, b) => b.per - a.per);
+  return { base, p0, rows, rb };
 }
 function drawCost() {
-  if (!costRows) return;
-  const base = costRows[0], p0 = totalPoints(base.runs);
-  const rows = costRows.slice(1).map((u, i) => {
-    const dp = totalPoints(u.runs) - p0, dt = EVENTS.map((ev) => u.runs[ev.id].time - base.runs[ev.id].time);
-    return { u, i, dp, dt, per: u.cost > 0 ? dp / (u.cost / 1000) : 0 };
-  }).sort((a, b) => b.per - a.per);
-  const top = Math.max(1e-9, ...rows.map((r) => r.per));
-  $("costOut").innerHTML = `<table class="ctab"><thead><tr><th>Upgrade</th><th>Cost, £</th>${EVENTS.map((ev) => `<th>${ev.name}, Δs</th>`).join("")}<th>Δ points</th><th>Points per £1,000</th></tr></thead><tbody>` +
-    rows.map(({ u, i, dp, dt, per }) => `<tr><td>${esc(u.name)}<br><span class="delta">${esc(u.note)}</span></td><td><input class="cost" type="number" min="0" step="50" data-i="${i}" value="${u.cost}"></td>${dt.map((d, k) => { const q = u.runs[EVENTS[k].id]; return `<td>${q.finished ? signed(d, 2) : "did not finish"}${q.capKw ? `<br><span class="delta">at ${q.capKw} kW</span>` : ""}</td>`; }).join("")}<td>${signed(dp, 1)}</td><td><b>${fmt(per, 2)}</b><span class="vbar" style="width:${per > 0 ? Math.round(90 * per / top) : 0}px"></span></td></tr>`).join("") +
+  const R = costResults(); if (!R) return;
+  const { p0, rows, rb } = R, top = Math.max(1e-9, ...rows.map((r) => r.per));
+  $("costOut").innerHTML = (costStale ? `<p class="warn">The upgrade list has changed since these results were run. Press <b>Rank these upgrades</b> again.</p>` : "") +
+    `<table class="ctab"><thead><tr><th>Upgrade</th><th>Cost, £</th><th>Build, h</th>${EVENTS.map((ev) => `<th>${ev.name}, Δs</th>`).join("")}<th>Δ points</th><th>${rb.label[0].toUpperCase() + rb.label.slice(1)}</th></tr></thead><tbody>` +
+    rows.map(({ u, c, dp, dt, per }) => `<tr><td>${esc(u.name)}<br><span class="delta">${esc(changeText(u.dcar))}</span></td><td>${u.cost}</td><td>${u.hours}</td>${dt.map((d, k) => { const q = c.runs[EVENTS[k].id]; return `<td>${q.finished ? signed(d, 2) : "did not finish"}${q.capKw ? `<br><span class="delta">at ${q.capKw} kW</span>` : ""}</td>`; }).join("")}<td>${signed(dp, 1)}</td><td><b>${fmt(per, 2)}</b><span class="vbar" style="width:${per > 0 ? Math.round(90 * per / top) : 0}px"></span></td></tr>`).join("") +
     `</tbody></table><p class="hint">Setup A scores ${fmt(p0, 1)} of 450 dynamic points with the fastest-car times above. Negative Δs means faster. Efficiency (75 points) is not counted yet.</p>`;
 }
 
@@ -1463,7 +1508,9 @@ function wire() {
   };
   $("optRun").onclick = () => optimise().catch((err) => { $("optOut").textContent = "Optimiser stopped: " + err.message; $("optRun").disabled = false; });
   $("costRun").onclick = () => runCost().catch((err) => { $("costOut").textContent = "Could not calculate: " + err.message; $("costRun").disabled = false; });
-  $("costOut").addEventListener("change", (e) => { const u = costRows && costRows[+e.target.dataset.i + 1]; if (u && +e.target.value >= 0) { u.cost = +e.target.value; UPGRADES[+e.target.dataset.i].cost = u.cost; drawCost(); } });
+  $("upgEdit").addEventListener("change", editUpgrades);
+  $("upgEdit").addEventListener("click", (e) => { if (e.target.closest("button")) editUpgrades(e); });
+  $("rankBy").onchange = (e) => { rankBy = e.target.value; drawCost(); };
   $("ptsRun").onclick = () => runPoints().catch((err) => { $("ptsOut").textContent = "Could not calculate: " + err.message; $("ptsRun").disabled = false; });
   $("ptsOut").addEventListener("change", (e) => { const ev = EVENTS.find((q) => q.id === e.target.dataset.ev); if (ev && +e.target.value > 0) { ev.best = +e.target.value; drawPoints(); drawCost(); } });
   $("tabA").onclick = () => { state.active = "A"; fillForm(); renderAll(); };
