@@ -5,6 +5,7 @@ import { readLayouts, writeLayouts, layoutId, geometry, openBuilder, CONE } from
 import { BACKENDS, CAPS, LOCAL_SERVER, probe, toRunFile, runFileCsv } from "./backends.js";
 import { rate } from "./correlation.js";
 import { stamp, badge, status } from "./status.js";
+import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, TYRE, G } from "./carmaps.js";
 
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -683,7 +684,7 @@ function drawBadges() {
   drawLibrary();
 }
 
-function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); }
+function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); drawCar(); }
 
 // ---------- running the simulation ----------
 function schedule(delay = 300) { clearTimeout(runTimer); runTimer = setTimeout(runNow, delay); }
@@ -1608,7 +1609,197 @@ function showView(v) {
   document.querySelectorAll("#views [data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
   document.querySelectorAll(".main > [data-view]").forEach((el) => el.classList.toggle("offview", el.dataset.view !== v));
   $("kpis").classList.toggle("offview", v === "sims");
+  if (v === "car") setCarTab(carTab);
   window.dispatchEvent(new Event("resize"));
+}
+
+// ---------- Car view: live plots beside the inputs (see carmaps.js) ----------
+// Each subsystem tab opens the matching group of inputs in the side panel, and its
+// plots redraw on every keystroke, before the lap has been simulated again.
+const CAR_TABS = {
+  chassis: { groups: ["Mass and geometry", "Brakes"], intro: "Where the weight sits and how it moves between the tyres. Drag the sliders to put the car in a corner, under braking or under power at any speed and watch each tyre's load change. Load transfer is the shift of weight between tyres caused by the car's centre of gravity sitting above the ground: braking pushes load onto the front tyres, cornering onto the outside ones." },
+  tyres: { groups: ["Tyres"], intro: "The tyre force curves the lap solver uses. Slip angle is the angle between where a tyre points and where it travels; slip ratio is how much faster or slower it turns than the road. Force builds with slip, peaks, then falls (Pacejka Magic Formula). Load sensitivity means a tyre's grip coefficient falls as it is loaded harder." },
+  aero: { groups: ["Aerodynamics", "Conditions"], intro: "Downforce and drag both grow with the square of speed. Downforce adds tyre load (more grip) without adding mass; drag costs top speed and energy. Air density comes from the air temperature under Conditions." },
+  power: { groups: ["Motor and drivetrain", "Conditions"], intro: "The push the motor can put through the tyres at each speed. At low speed the motor's torque is the limit, then the power limit, then the motor's top speed. The tyres' traction is drawn as well: where it sits below the motor line, the driver cannot use the full torque." },
+  battery: { groups: ["Battery", "Conditions"], intro: "Pack voltage falls as the battery empties, and the most power it can deliver falls with it, because the current is capped. When the pack or motor gets hot, the controller cuts current or torque back, as drawn on the right." },
+  susp: { groups: ["Suspension"], intro: "Springs set how fast the body bounces (ride frequency) and how far it rolls; dampers set how quickly the bounce dies away (damping ratio). The split of roll stiffness between front and rear decides which axle takes more of the cornering load transfer, which tunes understeer and oversteer." },
+};
+const manv = { v: 50, ay: 1.2, ax: 0 };     // km/h, g, g
+let carTab = "chassis";
+function setCarTab(t, fromSide) {
+  carTab = t;
+  document.querySelectorAll("#carTabs [data-ct]").forEach((b) => b.classList.toggle("on", b.dataset.ct === t));
+  if (!fromSide) document.querySelectorAll("#form details").forEach((d) => { d.open = CAR_TABS[t].groups.includes(d.querySelector("summary").textContent); });
+  drawCar();
+}
+const kpiTile = ([l, v, u, tip]) => `<div class="kpi small"${tip ? ` title="${esc(tip)}"` : ""}><div class="l">${l}</div><div class="v">${v}<small>${u}</small></div></div>`;
+function carChart(host, key, title, o) {
+  const el = chartBlock(host, key, title), cv = el.querySelector("canvas");
+  chartKeys(el, o);
+  drawLineChart(cv, { n: o.n, series: o.series, xlabels: true, dx: o.dx, xfmt: o.xfmt, zero: o.zero });
+  el.querySelector("em").textContent = o.read || "";
+}
+function sample(n, x0, x1, f) { return Array.from({ length: n }, (_, i) => f(x0 + ((x1 - x0) * i) / (n - 1))); }
+function drawCar() {
+  if (!state.schema || view !== "car") return;
+  const S = state.setups[state.active], car = S.car, cond = S.cond, d = derive(car, cond), C = LCOL();
+  $("carWhich").textContent = `Setup ${state.active}`;
+  $("carIntro").textContent = CAR_TABS[carTab].intro;
+  const body = $("carBody");
+  if (body.dataset.tab !== carTab) { body.innerHTML = ""; body.dataset.tab = carTab; }
+  let kp = [], note = "";
+  if (carTab === "chassis") {
+    if (!$("cvTop")) body.innerHTML = `<div class="manoeuvre"><span>Car doing:</span>
+      <label>Speed <input type="range" id="mvV" min="0" max="130" step="1"><b id="mvVt"></b></label>
+      <label>Cornering <input type="range" id="mvAy" min="-2.5" max="2.5" step="0.05"><b id="mvAyt"></b></label>
+      <label>Braking / power <input type="range" id="mvAx" min="-2.5" max="1.5" step="0.05"><b id="mvAxt"></b></label>
+      <span class="presets"><button class="ghost" data-mv="0,0,0">Standing</button><button class="ghost" data-mv="50,1.4,0">Corner</button><button class="ghost" data-mv="90,0,-1.8">Hard braking</button><button class="ghost" data-mv="30,0,1.0">Launch</button></span></div>
+      <div class="car-grid"><div><div class="ct"><span>Top view: tyre loads (front to the right)</span></div><canvas class="view" id="cvTop"></canvas></div>
+      <div><div class="ct"><span>Side view: centre of gravity and downforce</span></div><canvas class="view" id="cvSide"></canvas></div></div>`;
+    $("mvV").value = manv.v; $("mvAy").value = manv.ay; $("mvAx").value = manv.ax;
+    $("mvVt").textContent = `${manv.v} km/h`; $("mvAyt").textContent = `${signed(manv.ay, 2)} g`; $("mvAxt").textContent = `${signed(manv.ax, 2)} g`;
+    const fz = wheelLoads(d, manv.v / 3.6, manv.ax * G, manv.ay * G);
+    drawTopView($("cvTop"), car, d, fz); drawSideView($("cvSide"), car, d, fz);
+    const tilt = (Math.atan(0.25 * (car.track_f + car.track_r) / d.h) * 180) / Math.PI;
+    kp = [["Total mass with driver", fmt(d.m, 1), "kg"], ["CoG behind the front axle", fmt(d.cogX * 1000, 0), "mm"],
+      ["Front share of cornering load transfer", fmt(100 * d.lltd, 1), "%", "Lateral load transfer distribution (LLTD): more at the front gives more understeer."],
+      ["Body roll", fmt(d.rollPerG, 2), "deg/g"], ["Tip-over angle (rigid car)", fmt(tilt, 0), "°"],
+      ["Inside tyres lift off at", fmt(Math.min((d.m * G * d.wf / 2) / (d.ltF * G), (d.m * G * (1 - d.wf) / 2) / (d.ltR * G)), 2), "g", "With no downforce: cornering g at which the more loaded-transfer axle's inside tyre reaches zero load."]];
+    note = "Assumptions: steady state (the body has settled on its springs), no road bumps, tyre loads as the lap solver works them out. Turning left is positive cornering g.";
+  } else if (carTab === "tyres") {
+    const lat = magic(TYRE.C_LAT, TYRE.E_LAT, (car.peak_slip_angle * Math.PI) / 180), lon = magic(TYRE.C_LONG, TYRE.E_LONG, car.peak_slip_ratio / 100);
+    const loads = [0.5, 1, 1.5, 2].map((k) => k * car.tyre_ref_load), cols = [C.c, C.a, C.b, C.e];
+    const fy = loads.map((fz, i) => ({ data: sample(61, 0, 15, (a) => muAt(car.mu_y, fz, car) * fz * lat((a * Math.PI) / 180)), colour: cols[i] }));
+    const fx = loads.map((fz, i) => ({ data: sample(61, 0, 30, (s) => muAt(car.mu_x, fz, car) * fz * lon(s / 100)), colour: cols[i] }));
+    const keys = loads.map((l) => `${fmt(l, 0)} N load`);
+    body.innerHTML ||= `<div class="car-grid"><div id="tyA"></div><div id="tyB"></div></div>`;
+    carChart($("tyA"), "fy", "Cornering force against slip angle, N (x: deg)", { n: 61, dx: 0.25, series: fy, keys, xfmt: (t) => String(t) });
+    carChart($("tyA"), "mu", "Peak grip coefficient against tyre load (x: N)", { n: 41, dx: 50, xfmt: (t) => String(t + 200), keys: ["Cornering", "Braking and drive"],
+      series: [{ data: sample(41, 200, 2200, (fz) => muAt(car.mu_y, fz, car)), colour: C.a }, { data: sample(41, 200, 2200, (fz) => muAt(car.mu_x, fz, car)), colour: C.b }] });
+    carChart($("tyB"), "fx", "Drive or brake force against slip ratio, N (x: %)", { n: 61, dx: 0.5, series: fx, keys, xfmt: (t) => String(t) });
+    carChart($("tyB"), "tg", "Share of full grip against tyre temperature, % (x: °C)", { n: 61, dx: 2, xfmt: (t) => String(t), keys: ["Grip available"],
+      series: [{ data: sample(61, 0, 120, (t) => 100 * tempGrip(t, car.tyre_temp_opt)), colour: C.c }] });
+    kp = [["Peak cornering grip at reference load", fmt(car.mu_y, 2), "", ""], ["at twice the load", fmt(muAt(car.mu_y, 2 * car.tyre_ref_load, car), 2), ""],
+      ["Slip angle at peak", fmt(car.peak_slip_angle, 1), "deg"], ["Slip ratio at peak", fmt(car.peak_slip_ratio, 1), "%"], ["Best temperature", fmt(car.tyre_temp_opt, 0), "°C"]];
+    note = "Assumptions: curve shape factors fixed at typical racing-slick values (cornering C 1.5, E −0.5; drive and brake C 1.6, E −0.3); slip at peak does not change with load; camber and wear not drawn. Replace with a fitted tyre model once test data is available.";
+  } else if (carTab === "aero") {
+    const n = 66, sp = (i) => (i * 2) / 3.6;
+    const down = Array.from({ length: n }, (_, i) => d.qcl * sp(i) ** 2), drag = Array.from({ length: n }, (_, i) => d.qcd * sp(i) ** 2);
+    body.innerHTML ||= `<div class="car-grid"><div id="aeA"></div><div id="aeB"></div></div>`;
+    carChart($("aeA"), "df", "Downforce and drag against speed, N (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Downforce, front axle", "Downforce, rear axle", "Drag"],
+      series: [{ data: down.map((x) => x * d.ab), colour: C.a }, { data: down.map((x) => x * (1 - d.ab)), colour: C.b }, { data: drag, colour: C.c }] });
+    carChart($("aeB"), "dp", "Power to push through the air, kW (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Drag power"], series: [{ data: drag.map((f, i) => (f * sp(i)) / 1000), colour: C.c }] });
+    carChart($("aeB"), "dw", "Downforce as a share of the car's weight, % (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Downforce / weight"], series: [{ data: down.map((f) => (100 * f) / (d.m * G)), colour: C.a }] });
+    const vEq = d.qcl > 0 ? Math.sqrt((d.m * G) / d.qcl) * 3.6 : Infinity;
+    kp = [["Downforce at 60 km/h", fmt(d.qcl * (60 / 3.6) ** 2, 0), "N"], ["Drag at 60 km/h", fmt(d.qcd * (60 / 3.6) ** 2, 0), "N"],
+      ["Lift to drag ratio", car.cd_a > 0 ? fmt(car.cl_a / car.cd_a, 2) : "–", ""], ["Downforce equals weight at", isFinite(vEq) ? fmt(vEq, 0) : "never", isFinite(vEq) ? "km/h" : ""], ["Air density", fmt(d.rho, 3), "kg/m³"]];
+    note = "Assumptions: fixed coefficients (no change with ride height, pitch, roll or yaw), fixed aero balance, still air.";
+  } else if (carTab === "power") {
+    const n = 71, sp = (i) => (i * 2) / 3.6, pt = powertrain(car, cond), lo = powertrain(car, cond, 0.2);
+    const driven = car.drive === "AWD" ? [1, 1] : car.drive === "FWD" ? [1, 0] : [0, 1];
+    const grip = (v) => { const fz = wheelLoads(d, v, 0, 0); return [0, 1, 2, 3].reduce((s, k) => s + (driven[k < 2 ? 0 : 1] ? muAt(car.mu_x, fz[k], car) * fz[k] : 0), 0) * cond.track_grip / 100; };
+    const res = (v) => d.qcd * v * v + d.rr;
+    body.innerHTML ||= `<div class="car-grid"><div id="ptA"></div><div id="ptB"></div></div>`;
+    carChart($("ptA"), "fw", "Push at the wheels against speed, N (x: km/h)", { n, dx: 2, xfmt: (t) => String(t),
+      keys: [`Motor, ${cond.soc_start}% charge`, "Motor, 20% charge", "Tyre traction (driven wheels)", "Drag and rolling resistance"],
+      series: [{ data: sample(n, 0, 140, (k) => pt.force(k / 3.6)), colour: C.a }, { data: sample(n, 0, 140, (k) => lo.force(k / 3.6)), colour: C.f }, { data: sample(n, 0, 140, (k) => grip(k / 3.6)), colour: C.c }, { data: sample(n, 0, 140, (k) => res(k / 3.6)), colour: C.b }] });
+    carChart($("ptB"), "pw", "Power against speed, kW (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["At the wheels", "From the battery"],
+      series: [{ data: sample(n, 0, 140, (k) => (pt.force(k / 3.6) * k) / 3.6 / 1000), colour: C.a }, { data: sample(n, 0, 140, (k) => (pt.force(k / 3.6) * k) / 3.6 / 1000 / (car.drive_eff / 100)), colour: C.b }] });
+    carChart($("ptB"), "rpm", "Motor speed against road speed, rpm (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Motor speed"],
+      series: [{ data: sample(n, 0, 140, (k) => Math.min(((k / 3.6) / car.tyre_radius) * car.gear_ratio * 60 / (2 * Math.PI), (car.motor_rpm * pt.voc) / d.vNom)), colour: C.d }] });
+    let vd = 0; for (let v = 0; v < 60; v += 0.05) if (pt.force(v) > res(v)) vd = v;
+    const vCross = pt.fTorque > 0 ? pt.pWheel / pt.fTorque : 0;
+    kp = [["Peak push at the wheels", fmt(pt.fTorque, 0), "N"], ["Power limit takes over at", fmt(vCross * 3.6, 0), "km/h"],
+      ["Motor top speed", fmt(pt.vTop * 3.6, 0), "km/h"], ["Top speed on the flat", fmt(vd * 3.6, 0), "km/h"], ["Standing traction", fmt(grip(0) / (d.m * G), 2), "g"]];
+    note = "Assumptions: traction drawn with the car standing level (no weight shift under acceleration, which adds load to the rear), track grip from Conditions; motor top speed scales with battery voltage; drivetrain efficiency constant.";
+  } else if (carTab === "battery") {
+    const n = 51;
+    body.innerHTML ||= `<div class="car-grid"><div id="baA"></div><div id="baB"></div></div>`;
+    const pw = (soc) => powertrain(car, cond, soc);
+    carChart($("baA"), "ocv", "Pack voltage with no load against charge, V (x: %)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Open-circuit voltage"], series: [{ data: sample(n, 0, 1, (s) => d.ns * cellOcv(s)), colour: C.a }] });
+    carChart($("baA"), "pmax", "Most battery power against charge, kW (x: %)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Current limit with voltage sag", "Power limit used (with rules cap)"],
+      series: [{ data: sample(n, 0, 1, (s) => pw(s).pBatt / 1000), colour: C.c }, { data: sample(n, 0, 1, (s) => pw(s).pElec / 1000), colour: C.a }] });
+    carChart($("baB"), "der", "Limit allowed against temperature, % (x: °C)", { n: 71, dx: 2, xfmt: (t) => String(t), keys: ["Battery current", "Motor torque"],
+      series: [{ data: sample(71, 0, 140, (t) => 100 * battDerate(t)), colour: C.a }, { data: sample(71, 0, 140, (t) => 100 * motorDerate(t)), colour: C.b }] });
+    kp = [["Full / nominal voltage", `${fmt(d.ns * 4.2, 0)} / ${fmt(d.vNom, 0)}`, "V"], ["Capacity", fmt((car.batt_kwh * 1000) / d.vNom, 1), "Ah"],
+      ["Most power at start charge", fmt(powertrain(car, cond).pBatt / 1000, 1), "kW"], ["Heat lost at 80 kW", fmt(((80000 / d.vNom) ** 2 * car.batt_res) / 1000, 2), "kW"], ["Cell mass (180 Wh/kg)", fmt((car.batt_kwh * 1000) / 180, 1), "kg"]];
+    note = "Assumptions: typical NMC cell voltage curve, one internal resistance for the whole pack that does not change with charge or temperature, current limit cut in a straight line from 50 °C to zero at the 60 °C rules limit, motor torque from 100 °C down to 30% at 120 °C.";
+  } else if (carTab === "susp") {
+    body.innerHTML ||= `<div class="car-grid"><div id="suA"></div><div id="suB"></div></div>`;
+    const step = (k, c, ms) => { const out = []; let x = 0, vel = 0, dt = 0.0025; const kt = car.tyre_kv * 1000, kr = (k * kt) / (k + kt); for (let i = 0; i <= 400; i++) { if (i % 4 === 0) out.push(1000 * x); const a = (kr * (0.01 - x) - c * vel) / ms; vel += a * dt; x += vel * dt; } return out; };
+    carChart($("suA"), "step", "Body movement after a 10 mm step in the road, mm (x: s)", { n: 101, dx: 0.01, xfmt: (t) => String(+t.toFixed(2)), keys: ["Front corner", "Rear corner"],
+      series: [{ data: step(car.wheel_rate_f * 1000, car.damper_f, d.msF), colour: C.a }, { data: step(car.wheel_rate_r * 1000, car.damper_r, d.msR), colour: C.b }] });
+    const camOut = (cam, ay) => cam + ay * d.rollPerG * (1 - car.camber_gain);
+    carChart($("suB"), "roll", "Body roll against cornering g, deg (x: g)", { n: 41, dx: 0.05, xfmt: (t) => String(+t.toFixed(2)), keys: ["Body roll"], series: [{ data: sample(41, 0, 2, (g) => g * d.rollPerG), colour: C.c }] });
+    carChart($("suB"), "cam", "Outside tyre camber against cornering g, deg (x: g; negative = top leaning into the corner, about −1.5 is best)", { n: 41, dx: 0.05, xfmt: (t) => String(+t.toFixed(2)), keys: ["Front outside tyre", "Rear outside tyre"], zero: true,
+      series: [{ data: sample(41, 0, 2, (g) => camOut(car.camber_f, g)), colour: C.a }, { data: sample(41, 0, 2, (g) => camOut(car.camber_r, g)), colour: C.b }] });
+    kp = [["Ride frequency front / rear", `${fmt(d.fF, 2)} / ${fmt(d.fR, 2)}`, "Hz", "How many times a second the body bounces on its springs and tyres. Typical FS cars with wings: about 3 to 5 Hz."],
+      ["Damping ratio front / rear", `${fmt(d.zF, 2)} / ${fmt(d.zR, 2)}`, "", "1 = just stops without overshoot. Many race cars run about 0.5 to 0.8."],
+      ["Roll stiffness, front share", fmt(100 * d.rsd, 1), "%"], ["Front share of cornering load transfer", fmt(100 * d.lltd, 1), "%"], ["Body roll", fmt(d.rollPerG, 2), "deg/g"]];
+    note = "Assumptions: each corner is a single mass on a spring and tyre in series with a linear damper (the unsprung mass is not simulated in the step); roll from springs and anti-roll bars about the roll axis; camber change only from roll. Typical ranges are common practice, not rules.";
+  }
+  $("carKpis").innerHTML = kp.map(kpiTile).join("");
+  $("carNote").textContent = note;
+}
+function loadColour(f, lo, hi) { return ramp(SEQ, Math.min(1, Math.max(0, (f - lo) / (hi - lo || 1)))); }
+function drawTopView(cv, car, d, fz) {
+  const { ctx, w, h } = setupCanvas(cv);
+  const span = car.wheelbase + 0.9, wid = Math.max(car.track_f, car.track_r) + 0.9, s = Math.min((w - 40) / span, (h - 40) / wid);
+  const X = (x) => w / 2 + (x - car.wheelbase / 2) * s, Y = (y) => h / 2 - y * s;       // x from the rear axle forward, y to the left
+  const tyres = [[car.wheelbase, car.track_f / 2, "FL"], [car.wheelbase, -car.track_f / 2, "FR"], [0, car.track_r / 2, "RL"], [0, -car.track_r / 2, "RR"]];
+  const max = Math.max(...fz, 1), stat = d.m * G / 4;
+  ctx.strokeStyle = COL.ink3; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(X(0), Y(car.track_r / 2)); ctx.lineTo(X(0), Y(-car.track_r / 2)); ctx.moveTo(X(car.wheelbase), Y(car.track_f / 2)); ctx.lineTo(X(car.wheelbase), Y(-car.track_f / 2));
+  ctx.moveTo(X(0), Y(0)); ctx.lineTo(X(car.wheelbase), Y(0)); ctx.stroke();
+  ctx.font = "600 12px Inter, system-ui, sans-serif"; ctx.textAlign = "center";
+  tyres.forEach(([x, y, n], k) => {
+    const tw = 0.42 * s, th = 0.2 * s, f = fz[k];
+    ctx.fillStyle = loadColour(f, 0, Math.max(max, 2 * stat)); ctx.fillRect(X(x) - tw / 2, Y(y) - th / 2, tw, th);
+    ctx.strokeStyle = COL.line; ctx.strokeRect(X(x) - tw / 2, Y(y) - th / 2, tw, th);
+    const ty = y > 0 ? Y(y) - th / 2 - 22 : Y(y) + th / 2 + 14;
+    ctx.fillStyle = COL.ink; ctx.textBaseline = "middle"; ctx.fillText(`${n}  ${fmt(f / G, 1)} kg`, X(x), ty);
+    ctx.fillStyle = COL.ink3; ctx.font = "11px Inter, system-ui, sans-serif"; ctx.fillText(`${fmt(f, 0)} N`, X(x), ty + 14); ctx.font = "600 12px Inter, system-ui, sans-serif";
+  });
+  // centre of gravity and the direction the car is being pushed
+  const cx = X(car.wheelbase - d.cogX), cy = Y(0);
+  ctx.beginPath(); ctx.arc(cx, cy, 6, 0, 7); ctx.fillStyle = "#e8704a"; ctx.fill();
+  const ax = manv.ax, ay = manv.ay, L = Math.hypot(ax, ay);
+  if (L > 0.02) {
+    const k = 0.25 * s; const ex = cx + ax * k, ey = cy - ay * k;
+    ctx.strokeStyle = "#e8704a"; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ex, ey); ctx.stroke();
+    const an = Math.atan2(ey - cy, ex - cx); ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex - 9 * Math.cos(an - 0.4), ey - 9 * Math.sin(an - 0.4)); ctx.lineTo(ex - 9 * Math.cos(an + 0.4), ey - 9 * Math.sin(an + 0.4)); ctx.fill();
+    ctx.fillStyle = COL.ink2; ctx.font = "11px Inter, system-ui, sans-serif"; ctx.fillText(`${fmt(L, 2)} g`, ex + 18 * Math.cos(an), ey + 14 * Math.sin(an) + 4);
+  }
+  ctx.fillStyle = COL.ink3; ctx.font = "11px Inter, system-ui, sans-serif";
+  ctx.fillText(`wheelbase ${fmt(car.wheelbase * 1000, 0)} mm`, X(car.wheelbase / 2), Y(0) + 16);
+  ctx.textAlign = "left"; ctx.fillText(`front track ${fmt(car.track_f * 1000, 0)} mm`, X(car.wheelbase) + 0.25 * s, Y(0) - 4);
+  ctx.textAlign = "right"; ctx.fillText(`rear track ${fmt(car.track_r * 1000, 0)} mm`, X(0) - 0.25 * s, Y(0) - 4);
+  ctx.textAlign = "left"; ctx.fillText(`total ${fmt(fz.reduce((a, b) => a + b, 0) / G, 1)} kg-force · front ${fmt((100 * (fz[0] + fz[1])) / fz.reduce((a, b) => a + b, 0), 1)}% · CoG ${fmt(d.cogX * 1000, 0)} mm behind front axle`, 10, h - 10);
+}
+function drawSideView(cv, car, d, fz) {
+  const { ctx, w, h } = setupCanvas(cv);
+  const r = car.tyre_radius, s = Math.min((w - 60) / (car.wheelbase + 2 * r + 0.4), (h - 70) / 0.9);
+  const g = h - 40, X = (x) => w / 2 + (x - car.wheelbase / 2) * s, Y = (z) => g - z * s;
+  ctx.strokeStyle = COL.ink3; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(10, g); ctx.lineTo(w - 10, g); ctx.stroke();
+  for (const [x, f, n] of [[0, fz[2] + fz[3], "rear"], [car.wheelbase, fz[0] + fz[1], "front"]]) {
+    ctx.beginPath(); ctx.arc(X(x), Y(r), r * s, 0, 7); ctx.fillStyle = "#2a2c2a"; ctx.fill(); ctx.strokeStyle = COL.line; ctx.stroke();
+    ctx.fillStyle = COL.ink2; ctx.font = "12px Inter, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.fillText(`${n} axle ${fmt(f / G, 1)} kg`, X(x), g + 18);
+  }
+  const cx = X(car.wheelbase - d.cogX), cz = Y(d.h);
+  ctx.setLineDash([4, 4]); ctx.strokeStyle = "#e8704a"; ctx.beginPath(); ctx.moveTo(cx, cz); ctx.lineTo(cx, g); ctx.stroke(); ctx.setLineDash([]);
+  ctx.beginPath(); ctx.arc(cx, cz, 7, 0, 7); ctx.fillStyle = "#e8704a"; ctx.fill();
+  ctx.fillStyle = COL.ink; ctx.textAlign = "left"; ctx.fillText(`CoG ${fmt(d.h * 1000, 0)} mm high`, cx + 12, cz - 4);
+  // downforce on each axle at this speed, drawn as arrows pushing down
+  const v = manv.v / 3.6, down = d.qcl * v * v, scale = (0.35 * s) / Math.max(1, d.m * G * 0.5);
+  for (const [x, f] of [[car.wheelbase + 0.05, down * d.ab], [-0.05, down * (1 - d.ab)]]) {
+    if (f < 1) continue;
+    const top = Y(2 * r + 0.1) - f * scale, bot = Y(2 * r + 0.1);
+    ctx.strokeStyle = COL.A; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(x), top); ctx.lineTo(X(x), bot); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(X(x), bot + 2); ctx.lineTo(X(x) - 6, bot - 8); ctx.lineTo(X(x) + 6, bot - 8); ctx.fillStyle = COL.A; ctx.fill();
+    ctx.fillStyle = COL.ink2; ctx.textAlign = "center"; ctx.fillText(`${fmt(f, 0)} N`, X(x), top - 8);
+  }
+  ctx.fillStyle = COL.ink3; ctx.textAlign = "left"; ctx.font = "11px Inter, system-ui, sans-serif";
+  ctx.fillText(`Blue arrows: downforce at ${manv.v} km/h (${fmt(down, 0)} N in total). Body pitch is not drawn.`, 10, 16);
 }
 
 // ---------- overview: baseline results ----------
@@ -1716,6 +1907,11 @@ async function initEngines() {
 }
 
 function wire() {
+  $("carTabs").onclick = (e) => { const b = e.target.closest("[data-ct]"); if (b) setCarTab(b.dataset.ct); };
+  $("carCard").addEventListener("input", (e) => { const id = e.target.id; if (id === "mvV" || id === "mvAy" || id === "mvAx") { manv[{ mvV: "v", mvAy: "ay", mvAx: "ax" }[id]] = +e.target.value; drawCar(); } });
+  $("carCard").addEventListener("click", (e) => { const b = e.target.closest("[data-mv]"); if (b) { [manv.v, manv.ay, manv.ax] = b.dataset.mv.split(",").map(Number); drawCar(); } });
+  $("form").addEventListener("input", () => setTimeout(drawCar));      // after the form has stored the new value
+  $("form").addEventListener("toggle", (e) => { if (view !== "car" || !e.target.open) return; const g = e.target.querySelector("summary").textContent; const t = Object.keys(CAR_TABS).find((k) => CAR_TABS[k].groups[0] === g); if (t && t !== carTab) setCarTab(t, true); }, true);
   $("views").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b) showView(b.dataset.v); };
   $("blRunAll").onclick = () => runBaseline(EVENTS.map((e) => e.id));
   $("blTable").onclick = (e) => { const id = e.target.dataset && e.target.dataset.bl; if (id) runBaseline([id]); };
@@ -1749,7 +1945,7 @@ function wire() {
   map.addEventListener("mouseleave", () => setCursor(null));
   map.addEventListener("click", (e) => mapPointer(e, true));
   $("ctable").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-n]"); if (tr) selectCorner(+tr.dataset.n); });
-  window.addEventListener("resize", () => { drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
+  window.addEventListener("resize", () => { drawCar(); drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
 }
 
 wire(); wirePicker(); initEngines(); showView("overview");

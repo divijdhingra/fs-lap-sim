@@ -61,11 +61,24 @@
   <section class="main">
     <nav class="views" id="views" aria-label="Views">
       <button data-v="overview" class="on">Overview</button>
+      <button data-v="car">Car</button>
       <button data-v="lap">Lap analysis</button>
       <button data-v="studies">Studies and points</button>
       <button data-v="sims">Simulators</button>
     </nav>
     <div id="kpis" class="kpis"></div>
+
+    <div class="card" id="carCard" data-view="car">
+      <div class="card-head"><h2>Car: <span id="carWhich">Setup A</span></h2>
+        <div class="seg subtabs" id="carTabs" role="tablist" aria-label="Car subsystem">
+          <button data-ct="chassis" class="on">Chassis</button><button data-ct="tyres">Tyres</button><button data-ct="aero">Aerodynamics</button><button data-ct="power">Powertrain</button><button data-ct="battery">Battery</button><button data-ct="susp">Suspension</button>
+        </div>
+      </div>
+      <p class="sub" id="carIntro"></p>
+      <div id="carKpis" class="kpis car-kpis"></div>
+      <div id="carBody"></div>
+      <p class="hint" id="carNote"></p>
+    </div>
 
     <div class="card" id="overviewCard" data-view="overview">
       <div class="card-head"><h2>Overview: <span id="ovWhich">Setup A</span></h2><span class="sub" id="ovNote"></span></div>
