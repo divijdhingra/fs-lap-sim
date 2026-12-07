@@ -153,3 +153,48 @@ export function tiltLift(car, cond) {
   const at60 = uphill(Math.PI / 3), lift = uphill(lo);
   return { angle: (lo * 180) / Math.PI, first: lift.upF <= lift.upR ? "front" : "rear", at60, lltd: d0.lltd };
 }
+
+// ---------- Aero map: how downforce and drag change with ride height, yaw and roll ----------
+// A map gives MULTIPLIERS on the car's ClA and CdA (1 = the figure in the setup).
+// "tbre-monash" is TBReSim's Monash map (Cars/AeroMaps/Monash.m): PRIVATE TEAM DATA, keep
+// out of anything made public. Ride height: 4 x 4 table at 10..40 mm front and rear, fitted
+// as TBReSim does with a least-squares biquadratic about the static ride heights, pinned to 1
+// there. Yaw and roll: even quadratics 1 + A·angle² through the table points (TBReSim fits a
+// bounded logistic curve for yaw; the two agree within 0.01 up to 8°).
+// Display only for now: the lap solver still uses fixed ClA and CdA.
+const MONASH = {
+  frh: [10, 20, 30, 40], rrh: [10, 20, 30, 40],
+  cl: [[0.968, 1.005, 0.922, 0.796], [1.068, 1.020, 0.969, 0.881], [1.015, 1.080, 1.000, 0.922], [1.037, 1.015, 0.993, 0.948]],   // rows = rear, cols = front
+  cd: [[0.949, 0.982, 0.932, 0.936], [0.967, 0.985, 0.972, 0.960], [0.987, 1.016, 1.000, 0.967], [1.007, 0.995, 1.010, 1.006]],
+  yaw: [[0, 1, 1], [4, 0.92, 1.01], [8, 0.78, 1.09]], roll: [[0, 1, 1], [1, 0.9875, 1.012658], [2, 0.9625, 1.038961]],
+};
+const evenA = (tbl, col) => tbl.reduce((s, r) => s + r[0] ** 2 * (r[col] - 1), 0) / tbl.reduce((s, r) => s + r[0] ** 4, 0);
+const design = (f, r) => [f, r, f * f, f * r, r * r, f * f * r, f * r * r, f * f * r * r];
+function fitSurface(table, f0, r0) {
+  const rows = [], y = [];
+  MONASH.rrh.forEach((rr, i) => MONASH.frh.forEach((ff, j) => { rows.push(design((ff - f0) / 10, (rr - r0) / 10)); y.push(table[i][j] - 1); }));
+  const n = 8, A = Array.from({ length: n }, (_, a) => Array.from({ length: n }, (_, b) => rows.reduce((s, r) => s + r[a] * r[b], 0)));
+  const b = Array.from({ length: n }, (_, a) => rows.reduce((s, r, k) => s + r[a] * y[k], 0));
+  for (let c = 0; c < n; c++) { let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(A[r][c]) > Math.abs(A[p][c])) p = r; [A[c], A[p]] = [A[p], A[c]]; [b[c], b[p]] = [b[p], b[c]];
+    for (let r = c + 1; r < n; r++) { const f = A[r][c] / A[c][c]; for (let k = c; k < n; k++) A[r][k] -= f * A[c][k]; b[r] -= f * b[c]; } }
+  const x = new Array(n); for (let r = n - 1; r >= 0; r--) { let s = b[r]; for (let k = r + 1; k < n; k++) s -= A[r][k] * x[k]; x[r] = s / A[r][r]; }
+  return (frh, rrh) => 1 + design((frh - f0) / 10, (rrh - r0) / 10).reduce((s, d, k) => s + d * x[k], 0);
+}
+export function aeroMap(f0 = 30, r0 = 30) {
+  const ay = evenA(MONASH.yaw, 1), dy = evenA(MONASH.yaw, 2), ar = evenA(MONASH.roll, 1), dr = evenA(MONASH.roll, 2);
+  return { table: MONASH, f0, r0, cl: fitSurface(MONASH.cl, f0, r0), cd: fitSurface(MONASH.cd, f0, r0),
+    clYaw: (y) => 1 + ay * y * y, cdYaw: (y) => 1 + dy * y * y, clRoll: (r) => 1 + ar * r * r, cdRoll: (r) => 1 + dr * r * r };
+}
+
+// Ride heights (mm) at speed v (m/s) and acceleration ax (m/s², + forward), from downforce and
+// pitch load transfer on the springs and tyres. Anti-dive / anti-squat carry their share of the
+// load transfer through the links, so it does not squash the springs. Assumed: linear springs and
+// tyres, aero balance fixed, no bump stops, ride height changes do not feed back into downforce.
+export function rideHeights(car, cond, f0, r0, v, ax, clMul = 1) {
+  const d = derive(car, cond), kt = car.tyre_kv * 1000, ride = (k) => (k * kt) / (k + kt);
+  const kf = 2 * ride(car.wheel_rate_f * 1000), kr = 2 * ride(car.wheel_rate_r * 1000);
+  const down = d.qcl * clMul * v * v, lt = (d.m * ax * d.h) / d.L;
+  const anti = ax < 0 ? 1 - car.anti_dive / 100 : 1 - car.anti_squat / 100;
+  const dF = down * d.ab - lt * (ax < 0 ? anti : 1), dR = down * (1 - d.ab) + lt * (ax > 0 ? anti : 1);
+  return [f0 - (1000 * dF) / kf, r0 - (1000 * dR) / kr];
+}

@@ -7,7 +7,7 @@ import { rate } from "./correlation.js";
 import { stamp, badge, status } from "./status.js";
 import { info, QUICK, onTime } from "./viewer.js";
 import { corner, pose, angles, links, linkForces, motionRatio, genericLayout, tbre26Layout, POINTS, LINKS, LINKS_REAR } from "./suspension.js";
-import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, ymd, tiltLift, TYRE, G } from "./carmaps.js";
+import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, ymd, tiltLift, aeroMap, rideHeights, TYRE, G } from "./carmaps.js";
 
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -1691,7 +1691,13 @@ function drawCar() {
   } else if (carTab === "aero") {
     const n = 66, sp = (i) => (i * 2) / 3.6;
     const down = Array.from({ length: n }, (_, i) => d.qcl * sp(i) ** 2), drag = Array.from({ length: n }, (_, i) => d.qcd * sp(i) ** 2);
-    body.innerHTML ||= `<div class="car-grid"><div id="aeA"></div><div id="aeB"></div></div>`;
+    if (!$("aeMap")) body.innerHTML = `<div class="car-grid"><div id="aeA"></div><div id="aeB"></div></div>
+      <h3 class="lsub">Aero map: how downforce changes as the car moves</h3>
+      <p class="sub">Real wings and floors make more or less downforce as the car pitches, sits lower or higher, slides sideways (yaw: the angle between where the car points and the airflow) or rolls. An <b>aero map</b> measures that, usually in a wind tunnel or CFD, as a multiplier on the figures above (1.00 = the ClA in the setup). The map on the left is coloured by that multiplier against front and rear ride height (the gap between the floor and the ground). The dots are the car at different moments: on its springs, downforce pushes it down at speed, braking pitches the nose down and acceleration squats the rear.</p>
+      <div class="ymd-ctl"><label>Map <select id="aeMapSel"><option value="tbre-monash">TBRe "Monash" map (private team data)</option><option value="none">None: fixed coefficients</option></select></label>
+        <label>Static ride height front <input type="number" id="aeF0" min="10" max="60" step="1" class="num"> mm</label><label>rear <input type="number" id="aeR0" min="10" max="60" step="1" class="num"> mm</label></div>
+      <div id="aeMapKpis" class="kpis car-kpis"></div>
+      <div class="car-grid"><div><div class="ct"><span>Downforce multiplier against ride height (x: front, y: rear, mm)</span></div><div class="ymd-wrap"><canvas class="view" id="aeMap" style="height:380px"></canvas><div id="aeTip" class="tip" hidden></div></div></div><div id="aeC"></div></div>`;
     carChart($("aeA"), "df", "Downforce and drag against speed, N (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Downforce, front axle", "Downforce, rear axle", "Drag"],
       series: [{ data: down.map((x) => x * d.ab), colour: C.a }, { data: down.map((x) => x * (1 - d.ab)), colour: C.b }, { data: drag, colour: C.c }] });
     carChart($("aeB"), "dp", "Power to push through the air, kW (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Drag power"], series: [{ data: drag.map((f, i) => (f * sp(i)) / 1000), colour: C.c }] });
@@ -1699,7 +1705,9 @@ function drawCar() {
     const vEq = d.qcl > 0 ? Math.sqrt((d.m * G) / d.qcl) * 3.6 : Infinity;
     kp = [["Downforce at 60 km/h", fmt(d.qcl * (60 / 3.6) ** 2, 0), "N"], ["Drag at 60 km/h", fmt(d.qcd * (60 / 3.6) ** 2, 0), "N"],
       ["Lift to drag ratio", car.cd_a > 0 ? fmt(car.cl_a / car.cd_a, 2) : "–", ""], ["Downforce equals weight at", isFinite(vEq) ? fmt(vEq, 0) : "never", isFinite(vEq) ? "km/h" : ""], ["Air density", fmt(d.rho, 3), "kg/m³"]];
-    note = "Assumptions: fixed coefficients (no change with ride height, pitch, roll or yaw), fixed aero balance, still air.";
+    drawAeroMap(car, cond, d, C);
+    note = aeroUI.map === "none" ? "Assumptions: fixed coefficients (no change with ride height, pitch, roll or yaw), fixed aero balance, still air." :
+      "Aero map: TBReSim's Monash map (private team data; keep out of anything public): a 4 × 4 table of measured multipliers at 10 to 40 mm front and rear, smoothed with the same biquadratic fit TBReSim uses (outside 10 to 40 mm it is extrapolated), plus yaw and roll tables fitted with even quadratics. The map is for the TBRe car's aero package, drawn here on this setup's springs. Ride heights: linear springs and tyres in series, anti-dive and anti-squat carry their share of pitch transfer through the links, no bump stops, and ride height does not feed back into downforce. Shown for understanding only: the lap solver still uses fixed ClA and CdA, so the lap time does not include these losses yet.";
   } else if (carTab === "power") {
     const n = 71, sp = (i) => (i * 2) / 3.6, pt = powertrain(car, cond), lo = powertrain(car, cond, 0.2);
     const driven = car.drive === "AWD" ? [1, 1] : car.drive === "FWD" ? [1, 0] : [0, 1];
@@ -1746,6 +1754,71 @@ function drawCar() {
   }
   $("carKpis").innerHTML = kp.map(kpiTile).join("");
   $("carNote").textContent = note;
+}
+// ---------- Car › Aerodynamics: aero map (see carmaps.aeroMap) ----------
+const aeroUI = { map: "tbre-monash", f0: 30, r0: 30, pts: null };
+function drawAeroMap(car, cond, d, C) {
+  $("aeMapSel").value = aeroUI.map; if (document.activeElement !== $("aeF0")) $("aeF0").value = aeroUI.f0; if (document.activeElement !== $("aeR0")) $("aeR0").value = aeroUI.r0;
+  const cv = $("aeMap"), on = aeroUI.map !== "none", am = aeroMap(aeroUI.f0, aeroUI.r0);
+  const { ctx, w, h } = setupCanvas(cv), L = 46, R = 70, T = 10, B = 34, pw = w - L - R, ph = h - T - B, lo = 0, hi = 50;
+  const X = (f) => L + ((f - lo) / (hi - lo)) * pw, Y = (r) => T + ph - ((r - lo) / (hi - lo)) * ph;
+  const cmap = (m) => ramp(SEQ, Math.min(1, Math.max(0, (m - 0.75) / 0.35)));
+  const N = 50, cw = pw / N, chh = ph / N;
+  if (on) for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { ctx.fillStyle = cmap(am.cl(lo + (j + 0.5) * (hi - lo) / N, lo + (i + 0.5) * (hi - lo) / N)); ctx.fillRect(L + j * cw, T + ph - (i + 1) * chh, cw + 1, chh + 1); }
+  else { ctx.fillStyle = cmap(1); ctx.fillRect(L, T, pw, ph); }
+  if (on) { // contour lines every 0.05
+    const g = (i, j) => am.cl(lo + (j * (hi - lo)) / N, lo + (i * (hi - lo)) / N);
+    for (let lv = 0.8; lv <= 1.101; lv += 0.05) { ctx.strokeStyle = Math.abs(lv - 1) < 1e-6 ? "rgba(255,255,255,.9)" : "rgba(255,255,255,.35)"; ctx.lineWidth = Math.abs(lv - 1) < 1e-6 ? 1.6 : 1; ctx.beginPath();
+      for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const q = [[i, j], [i, j + 1], [i + 1, j + 1], [i + 1, j]], v = q.map(([a, b]) => g(a, b)), pts = [];
+        for (let k = 0; k < 4; k++) { const [a1, b1] = q[k], [a2, b2] = q[(k + 1) % 4], va = v[k], vb = v[(k + 1) % 4]; if ((va - lv) * (vb - lv) < 0) { const f = (lv - va) / (vb - va); pts.push([X(lo + ((b1 + f * (b2 - b1)) * (hi - lo)) / N), Y(lo + ((a1 + f * (a2 - a1)) * (hi - lo)) / N)]); } }
+        if (pts.length >= 2) { ctx.moveTo(...pts[0]); ctx.lineTo(...pts[1]); } }
+      ctx.stroke(); }
+    ctx.fillStyle = "rgba(255,255,255,.75)"; for (const f of am.table.frh) for (const r of am.table.rrh) { ctx.beginPath(); ctx.arc(X(f), Y(r), 2, 0, 7); ctx.fill(); }
+  }
+  ctx.fillStyle = COL.ink3; ctx.font = "10.5px Inter, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (let t = 0; t <= 50; t += 10) ctx.fillText(String(t), X(t), T + ph + 5);
+  ctx.fillText("Front ride height, mm", L + pw / 2, h - 15); ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (let t = 0; t <= 50; t += 10) ctx.fillText(String(t), L - 6, Y(t));
+  ctx.save(); ctx.translate(12, T + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = "center"; ctx.fillText("Rear ride height, mm", 0, 0); ctx.restore();
+  const kx = L + pw + 14; ctx.textAlign = "left";
+  for (let k = 0; k <= 40; k++) { ctx.fillStyle = cmap(1.1 - (k / 40) * 0.35); ctx.fillRect(kx, T + (k / 40) * ph * 0.8, 12, (ph * 0.8) / 40 + 1); }
+  ctx.fillStyle = COL.ink3; [1.1, 1.0, 0.9, 0.8].forEach((m) => ctx.fillText(m.toFixed(2), kx + 16, T + ((1.1 - m) / 0.35) * ph * 0.8));
+  // the car's ride heights: along a straight 0 to 120 km/h, and in key moments
+  const rh = (v, ax) => rideHeights(car, cond, aeroUI.f0, aeroUI.r0, v / 3.6, ax * G);
+  ctx.strokeStyle = "#f2c84b"; ctx.lineWidth = 2; ctx.beginPath();
+  for (let v = 0; v <= 120; v += 5) { const [f, r] = rh(v, 0); v ? ctx.lineTo(X(f), Y(r)) : ctx.moveTo(X(f), Y(r)); } ctx.stroke();
+  const moments = [["Standing", 0, 0, "#ffffff"], ["60 km/h", 60, 0, "#f2c84b"], ["110 km/h", 110, 0, "#f2c84b"], ["Braking 1.5 g at 80 km/h", 80, -1.5, C.e], ["Accelerating 1 g at 40 km/h", 40, 1, C.c]];
+  aeroUI.pts = moments.map(([n, v, ax, col]) => { const [f, r] = rh(v, ax); return { n, v, ax, f, r, col, m: on ? am.cl(f, r) : 1 }; });
+  ctx.font = "600 11px Inter, system-ui, sans-serif"; ctx.textBaseline = "middle";
+  for (const p of aeroUI.pts) { ctx.fillStyle = p.col; ctx.strokeStyle = "#000"; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(X(p.f), Y(p.r), 5.5, 0, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = COL.ink; ctx.textAlign = X(p.f) > L + pw * 0.6 ? "right" : "left"; ctx.fillText(p.n, X(p.f) + (ctx.textAlign === "right" ? -9 : 9), Y(p.r) + (p.ax > 0 ? 12 : -9)); }
+  cv._map = { X, Y, L, T, pw, ph, lo, hi, am, on };
+  // yaw and roll
+  const keysY = ["Downforce", "Drag"], yawS = [{ data: sample(41, 0, 12, (y) => (on ? am.clYaw(y) : 1)), colour: C.a }, { data: sample(41, 0, 12, (y) => (on ? am.cdYaw(y) : 1)), colour: C.c }];
+  carChart($("aeC"), "yaw", "Multiplier against yaw (car sliding sideways to the airflow), (x: deg)", { n: 41, dx: 0.3, xfmt: (t) => String(+t.toFixed(1)), keys: keysY, series: yawS });
+  carChart($("aeC"), "rollm", "Multiplier against body roll, (x: deg)", { n: 31, dx: 0.1, xfmt: (t) => String(+t.toFixed(1)), keys: keysY,
+    series: [{ data: sample(31, 0, 3, (r) => (on ? am.clRoll(r) : 1)), colour: C.a }, { data: sample(31, 0, 3, (r) => (on ? am.cdRoll(r) : 1)), colour: C.c }] });
+  const pct = (m) => signed(100 * (m - 1), 1), byN = (n) => aeroUI.pts.find((p) => p.n === n);
+  const roll15 = 1.5 * d.rollPerG;
+  $("aeMapKpis").innerHTML = (on ? [
+    ["Downforce at 110 km/h vs setup figure", pct(byN("110 km/h").m), "%", "The car sits lower at speed, which moves it across the map."],
+    ["Under 1.5 g braking at 80 km/h", pct(byN("Braking 1.5 g at 80 km/h").m), "%", "The nose dives and the rear lifts."],
+    ["In a 1.5 g corner (body roll)", pct(am.clRoll(roll15)), "%", `Body roll ${fmt(roll15, 2)}° at 1.5 g with this setup's springs.`],
+    ["At 5° of yaw", pct(am.clYaw(5)), "%", "Yaw: when the car slides sideways the air meets it at an angle."],
+    ["Front ride height at 110 km/h", fmt(byN("110 km/h").f, 1), "mm", "Static height less the spring and tyre squash from downforce."],
+  ] : [["Aero map", "none", "", "Downforce is the same at every ride height, yaw and roll."]]).map(kpiTile).join("");
+}
+function wireAeroMap() {
+  $("carCard").addEventListener("change", (e) => { if (e.target.id === "aeMapSel") { aeroUI.map = e.target.value; drawCar(); } });
+  $("carCard").addEventListener("input", (e) => { const k = { aeF0: "f0", aeR0: "r0" }[e.target.id]; if (k) { const v = parseFloat(e.target.value); if (!isNaN(v) && v >= 5 && v <= 60) { aeroUI[k] = v; drawCar(); } } });
+  $("carCard").addEventListener("mousemove", (e) => {
+    const cv = e.target.id === "aeMap" ? e.target : null, tip = $("aeTip"); if (!tip) return; if (!cv || !cv._map) { tip.hidden = true; return; }
+    const m = cv._map, rc = cv.getBoundingClientRect(), x = e.clientX - rc.left, y = e.clientY - rc.top;
+    if (x < m.L || x > m.L + m.pw || y < m.T || y > m.T + m.ph) { tip.hidden = true; return; }
+    const f = m.lo + ((x - m.L) / m.pw) * (m.hi - m.lo), r = m.lo + ((m.T + m.ph - y) / m.ph) * (m.hi - m.lo);
+    tip.hidden = false; tip.style.left = `${x + 14}px`; tip.style.top = `${y + 10}px`;
+    tip.innerHTML = `<b>Front ${fmt(f, 0)} mm, rear ${fmt(r, 0)} mm</b><br><span>Downforce</span> ×${fmt(m.on ? m.am.cl(f, r) : 1, 3)}<br><span>Drag</span> ×${fmt(m.on ? m.am.cd(f, r) : 1, 3)}`;
+  });
 }
 // ---------- Handling maps: yaw moment diagram (see carmaps.ymd) ----------
 const ymdS = { v: 15, b: 8, s: 12, hover: null };
@@ -2430,7 +2503,7 @@ function wire() {
   $("carCard").addEventListener("input", (e) => { const id = e.target.id; if (id === "mvV" || id === "mvAy" || id === "mvAx") { manv[{ mvV: "v", mvAy: "ay", mvAx: "ax" }[id]] = +e.target.value; drawCar(); } });
   $("carCard").addEventListener("click", (e) => { const b = e.target.closest("[data-mv]"); if (b) { [manv.v, manv.ay, manv.ax] = b.dataset.mv.split(",").map(Number); drawCar(); } });
   $("form").addEventListener("input", () => setTimeout(() => { drawCar(); drawYmd(); drawStiff(); }));
-  wireYmd(); wireStiff(); wireHardpoints(); wireDataStatus();      // after the form has stored the new value
+  wireYmd(); wireStiff(); wireHardpoints(); wireDataStatus(); wireAeroMap();      // after the form has stored the new value
   $("form").addEventListener("toggle", (e) => { if (view !== "car" || !e.target.open) return; const g = e.target.querySelector("summary").textContent; const t = Object.keys(CAR_TABS).find((k) => CAR_TABS[k].groups[0] === g); if (t && t !== carTab) setCarTab(t, true); }, true);
   wireSusp(); wireViewer();
   $("form").addEventListener("input", () => setTimeout(drawSusp));
