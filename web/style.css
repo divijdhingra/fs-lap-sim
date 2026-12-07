@@ -421,3 +421,7 @@ td.rstat .why { display: block; margin-top: 3px; max-width: 320px; white-space: 
 .vw-sum .bad { color: var(--bad); }
 /* while choosing a track, hide the workspace (tabs, setup and results) */
 body.picking .layout { display: none; }
+/* fold-away setup panel */
+.views .side-btn { color: var(--ink3); border-right: 1px solid var(--line); border-radius: 7px 0 0 7px; margin-right: 4px; font-weight: 500; }
+body.noside .layout { grid-template-columns: minmax(0, 1fr); }
+body.noside .side { display: none; }

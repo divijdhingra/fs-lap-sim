@@ -2181,6 +2181,10 @@ function wire() {
   $("form").addEventListener("toggle", (e) => { if (view !== "car" || !e.target.open) return; const g = e.target.querySelector("summary").textContent; const t = Object.keys(CAR_TABS).find((k) => CAR_TABS[k].groups[0] === g); if (t && t !== carTab) setCarTab(t, true); }, true);
   wireSusp(); wireViewer();
   $("form").addEventListener("input", () => setTimeout(drawSusp));
+  // fold the setup panel away (remembered in this browser); the views get the full width
+  const setSide = (open) => { document.body.classList.toggle("noside", !open); $("sideBtn").textContent = open ? "◀ Hide setup" : "▶ Show setup"; $("sideBtn").setAttribute("aria-expanded", String(open)); try { localStorage.setItem("fslap.side", open ? "1" : "0"); } catch {} window.dispatchEvent(new Event("resize")); };
+  $("sideBtn").onclick = (e) => { e.stopPropagation(); setSide(document.body.classList.contains("noside")); };
+  setSide((() => { try { return localStorage.getItem("fslap.side") !== "0"; } catch { return true; } })());
   $("views").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b) showView(b.dataset.v); };
   $("blRunAll").onclick = () => runBaseline(EVENTS.map((e) => e.id));
   $("blTable").onclick = (e) => { const id = e.target.dataset && e.target.dataset.bl; if (id) runBaseline([id]); };
