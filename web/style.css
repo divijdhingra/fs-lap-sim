@@ -441,3 +441,4 @@ body.picking .top .views { display: none; }
 .hp-table .hp-fixed td { color: var(--ink3); }
 .hp-head select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; color: var(--ink); }
 .su-load select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; color: var(--ink); }
+.ds-act { white-space: nowrap; text-align: right; } .ds-act button { padding: 3px 9px; font-size: 12px; margin-left: 4px; }

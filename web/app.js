@@ -685,6 +685,7 @@ function drawBadges() {
     el.innerHTML = r ? badge(r[0], r[1], esc) : "";
   }
   drawLibrary();
+  drawDataStatus();
 }
 
 function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); drawCar(); drawYmd(); drawStiff(); drawSusp(); drawViewer(); }
@@ -2295,7 +2296,7 @@ async function runBaseline(ids) {
       blFull[id] = r;
       baseline[id] = { time: r.time, finished: r.finished, capKw: r.capKw || null, energy: r.energy_kwh, laps: r.laps, st: stamp(deps) };
     } catch (err) { baseline[id] = { error: err.message, st: stamp(deps) }; }
-    blBusy.delete(id); saveBaseline(); drawBaseline(); drawConfig();
+    blBusy.delete(id); saveBaseline(); drawBaseline(); drawConfig(); drawDataStatus();
   }));
 }
 function drawBaseline() {
@@ -2315,6 +2316,47 @@ function drawBaseline() {
     <p class="hint">Points use the fastest-car times on the Studies view (placeholders until a real results sheet is typed in).</p>`;
 }
 
+// ---------- overview: every stored result in one list (like a desktop tool's data status page) ----------
+function dataItems() {
+  const items = [], A = setupDeps(state.setups.A, "Setup A: ");
+  for (const ev of EVENTS) { const b = baseline[ev.id];
+    items.push({ name: `Baseline: ${ev.name}`, what: b && !b.error ? (b.finished ? `${fmtTime(b.time)} s` : "did not finish") : "–", st: b && b.st, now: A, kept: "browser", view: "overview", rerun: () => runBaseline([ev.id]), del: b ? () => { delete baseline[ev.id]; saveBaseline(); drawBaseline(); } : null }); }
+  items.push({ name: "Sensitivity sweep", what: sweepData ? `${sweepData.p.label} on ${sweepData.track}` : "–", st: sweepData && sweepData.st, now: sweepData && sweepDeps(sweepData.which, state.trackId, sweepData.scope, sweepData.key), kept: "until reload", view: "studies", rerun: sweepData ? () => $("swRun").click() : null });
+  items.push({ name: "Setup optimiser", what: optSt ? "faster setup found for one event" : "–", st: optSt, now: optSt && optDeps(state.trackId, state.setups.A), kept: "until reload", view: "studies", rerun: optSt ? () => $("optRun").click() : null });
+  items.push({ name: "Formula Student points", what: pointRuns ? `${Object.keys(pointRuns).join(" and ")}` : "–", st: pointsSt, now: pointsSt && pointsDeps(Object.keys(pointRuns)), kept: "until reload", view: "studies", rerun: pointsSt ? () => $("ptsRun").click() : null });
+  items.push({ name: "Points for the money", what: costRows ? `${costRows.length} upgrades ranked` : "–", st: costSt, now: costSt && costDeps(), kept: "until reload", view: "studies", rerun: costSt ? () => $("costRun").click() : null });
+  for (const r of local.runs) items.push({ name: `Team sim run: ${runLabel(r)}`, what: (() => { const sc = r.rf.scalars, lt = sc.tbresim_lap_time_s ?? sc.lap_time_s; return lt != null ? `${fmt(lt, 2)} s` : "–"; })(), st: r.st || { at: r.created, deps: {} }, now: r.st ? localDeps(r.rf.header.track) : null, kept: "browser", view: "sims", del: () => { local.runs = local.runs.filter((q) => q.id !== r.id); saveRuns(); drawLibrary(); } });
+  return items;
+}
+function drawDataStatus() {
+  if (!state.schema || !$("dsTable")) return;
+  const items = dataItems();
+  let cur = 0, stale = 0, missing = 0;
+  const rows = items.map((it, i) => {
+    const s = status(it.st, it.now).state; if (s === "current") cur++; else if (s === "stale") stale++; else if (s === "missing") missing++;
+    return `<tr><td>${esc(it.name)}</td><td>${esc(it.what)}</td><td class="rstat">${badge(it.st, it.now, esc)}</td><td>${it.kept === "browser" ? "this browser" : "until the page is reloaded"}</td>
+      <td class="ds-act"><button class="ghost" data-dsview="${it.view}">Show</button>${it.rerun ? `<button class="ghost" data-dsrun="${i}">Run again</button>` : ""}${it.del ? `<button class="ghost" data-dsdel="${i}">Delete</button>` : ""}</td></tr>`;
+  });
+  $("dsCount").textContent = `${items.length} items · ${cur} current · ${stale} out of date · ${missing} not run yet`;
+  $("dsRerun").disabled = !items.some((it, i) => it.rerun && status(it.st, it.now).state === "stale") || blBusy.size > 0;
+  $("dsTable").innerHTML = `<table class="otable ds"><tr><th>Result</th><th>What it holds</th><th>Status</th><th>Kept in</th><th></th></tr>${rows.join("")}</table>
+    <p class="hint">"Run again" repeats the result with today's inputs. Sweeps, the optimiser and the points tables use what is set on the Studies view now. Team sim runs are checked against the team sim's stored laps when it is connected, and are run again from the Simulators view.</p>`;
+  $("dsTable")._items = items;
+}
+function wireDataStatus() {
+  $("dsTable").addEventListener("click", (e) => {
+    const t = e.target, items = $("dsTable")._items || [];
+    if (t.dataset.dsview) { showView(t.dataset.dsview); window.scrollTo(0, 0); }
+    else if (t.dataset.dsrun) items[+t.dataset.dsrun].rerun();
+    else if (t.dataset.dsdel) { items[+t.dataset.dsdel].del(); drawDataStatus(); }
+  });
+  $("dsRerun").addEventListener("click", () => {
+    const items = dataItems(), stale = items.filter((it) => it.rerun && status(it.st, it.now).state === "stale");
+    const bl = EVENTS.filter((ev) => stale.some((it) => it.name === `Baseline: ${ev.name}`)).map((ev) => ev.id);
+    if (bl.length) runBaseline(bl);
+    stale.filter((it) => !it.name.startsWith("Baseline")).forEach((it) => it.rerun());
+  });
+}
 // ---------- overview: configuration check ----------
 // OK = passes, Check = breaks a rule or looks wrong, To do = cannot be judged yet.
 // Rules checked against the Formula Student Rules 2026 v1.0 where a number is given.
@@ -2388,7 +2430,7 @@ function wire() {
   $("carCard").addEventListener("input", (e) => { const id = e.target.id; if (id === "mvV" || id === "mvAy" || id === "mvAx") { manv[{ mvV: "v", mvAy: "ay", mvAx: "ax" }[id]] = +e.target.value; drawCar(); } });
   $("carCard").addEventListener("click", (e) => { const b = e.target.closest("[data-mv]"); if (b) { [manv.v, manv.ay, manv.ax] = b.dataset.mv.split(",").map(Number); drawCar(); } });
   $("form").addEventListener("input", () => setTimeout(() => { drawCar(); drawYmd(); drawStiff(); }));
-  wireYmd(); wireStiff(); wireHardpoints();      // after the form has stored the new value
+  wireYmd(); wireStiff(); wireHardpoints(); wireDataStatus();      // after the form has stored the new value
   $("form").addEventListener("toggle", (e) => { if (view !== "car" || !e.target.open) return; const g = e.target.querySelector("summary").textContent; const t = Object.keys(CAR_TABS).find((k) => CAR_TABS[k].groups[0] === g); if (t && t !== carTab) setCarTab(t, true); }, true);
   wireSusp(); wireViewer();
   $("form").addEventListener("input", () => setTimeout(drawSusp));
