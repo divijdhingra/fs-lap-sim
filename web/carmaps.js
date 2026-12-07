@@ -122,3 +122,34 @@ export function ymd(car, cond, v, betaMax = 10, steerMax = 12, betaStep = 1, ste
   const ctrl = (point(0, h, true).n - point(0, -h, true).n) / (2 * h);   // N·m per deg of steer
   return { v, betas, steers, grid, trim, best, ayMax, stab, ctrl, origin: o, peak: car.peak_slip_angle };
 }
+
+// ---------- Tilt test (FS rules: no wheel may lift at a 60 degree table angle) ----------
+// On a table tilted by theta the car feels g·cos(theta) into the table and g·sin(theta)
+// sideways, the same as a steady turn at ay = g·tan(theta) with every load scaled by
+// cos(theta). Load transfer uses derive()'s roll-centre and roll-stiffness split, plus two
+// compliance effects: the body rolls downhill (CoG moves sideways, including the gravity
+// roll couple) and the springs and tyres extend as the load into the table drops (CoG rises).
+// Returns the table angle at which the first uphill wheel reaches zero load.
+// Assumed: linear springs, no droop limit or bump stop, rigid chassis, no jacking, no
+// downforce, unsprung mass moves with the body. These make the answer a design target.
+export function tiltLift(car, cond) {
+  const d0 = derive(car, cond), m = d0.m, kt = car.tyre_kv * 1000;
+  const ride = (k) => (k * kt) / (k + kt);
+  const kHeave = 2 * ride(car.wheel_rate_f * 1000) + 2 * ride(car.wheel_rate_r * 1000);
+  const uphill = (th) => {
+    const fn = m * G * Math.cos(th), fl = m * G * Math.sin(th);
+    const rise = (m * G * (1 - Math.cos(th))) / kHeave;
+    const d = derive({ ...car, cg_height: car.cg_height + rise }, cond);
+    const kRoll = d.kRollDeg * (180 / Math.PI);                       // N·m/rad
+    const phi = (fl * d.hRoll) / Math.max(1, kRoll - fn * d.hRoll);   // body roll, rad
+    const shift = d.hRoll * Math.sin(phi);                            // CoG moves downhill, m
+    const ay = G * Math.tan(th);
+    const upF = (fn * d.wf) / 2 - d.ltF * ay * Math.cos(th) - (fn * d.wf * shift) / car.track_f;
+    const upR = (fn * (1 - d.wf)) / 2 - d.ltR * ay * Math.cos(th) - (fn * (1 - d.wf) * shift) / car.track_r;
+    return { upF, upR, phi, rise };
+  };
+  let lo = 0, hi = (85 * Math.PI) / 180;
+  for (let k = 0; k < 40; k++) { const mid = 0.5 * (lo + hi), u = uphill(mid); if (Math.min(u.upF, u.upR) > 0) lo = mid; else hi = mid; }
+  const at60 = uphill(Math.PI / 3), lift = uphill(lo);
+  return { angle: (lo * 180) / Math.PI, first: lift.upF <= lift.upR ? "front" : "rear", at60, lltd: d0.lltd };
+}

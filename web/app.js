@@ -7,7 +7,7 @@ import { rate } from "./correlation.js";
 import { stamp, badge, status } from "./status.js";
 import { info, QUICK, onTime } from "./viewer.js";
 import { corner, pose, angles, links, linkForces, motionRatio, LINKS, LINKS_REAR } from "./suspension.js";
-import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, ymd, TYRE, G } from "./carmaps.js";
+import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, ymd, tiltLift, TYRE, G } from "./carmaps.js";
 
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -687,7 +687,7 @@ function drawBadges() {
   drawLibrary();
 }
 
-function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); drawCar(); drawYmd(); drawSusp(); drawViewer(); }
+function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); drawCar(); drawYmd(); drawStiff(); drawSusp(); drawViewer(); }
 
 // ---------- running the simulation ----------
 function schedule(delay = 300) { clearTimeout(runTimer); runTimer = setTimeout(runNow, delay); }
@@ -1614,7 +1614,7 @@ function showView(v) {
   document.querySelectorAll(".main > [data-view]").forEach((el) => el.classList.toggle("offview", el.dataset.view !== v));
   $("kpis").classList.toggle("offview", v === "sims");
   if (v === "car") setCarTab(carTab);
-  if (v === "handling") drawYmd();
+  if (v === "handling") { drawYmd(); drawStiff(); }
   window.dispatchEvent(new Event("resize"));
 }
 
@@ -1830,6 +1830,94 @@ function wireYmd() {
     tip.innerHTML = `<b>Steering ${signed(best.steer, 0)}°, sideslip ${signed(best.beta, 0)}°</b><br><span>Cornering</span> ${signed(best.ay / G, 2)} g<br><span>Yaw moment</span> ${signed(best.n, 0)} N·m<br><span>Slip angle front / rear</span> ${signed(best.af, 1)}° / ${signed(best.ar, 1)}°`;
   });
   cv.addEventListener("mouseleave", () => { tip.hidden = true; ymdS.hover = null; drawYmd(); });
+}
+// ---------- Handling maps: spring choice from the tilt test and load-transfer balance ----------
+const stS = { target: null, max: 120, hover: null };
+let stGrid = null;
+function stiffGrid(car, cond, max) {
+  const n = 36, lo = 10, rates = Array.from({ length: n }, (_, i) => lo + ((max - lo) * i) / (n - 1));
+  const cells = rates.map((rr) => rates.map((rf) => { const t = tiltLift({ ...car, wheel_rate_f: rf, wheel_rate_r: rr }, cond); return { rf, rr, margin: t.angle - 60, lltd: 100 * t.lltd, first: t.first }; }));
+  return { rates, cells, n, lo, max };
+}
+function drawStiff() {
+  if (!state.schema || view !== "handling") return;
+  const S = state.setups[state.active], car = S.car, cond = S.cond, C = LCOL();
+  if (stS.target == null) stS.target = Math.round(2 * (car.weight_front + 5)) / 2;
+  $("stWhich").textContent = `Setup ${state.active}`;
+  $("stT").value = stS.target; $("stTt").textContent = `${fmt(stS.target, 1)} %`; $("stMax").value = stS.max; $("stMaxt").textContent = `${stS.max} N/mm`;
+  const key = JSON.stringify([car, cond.track_grip, stS.max]);
+  if (!stGrid || stGrid.key !== key) { stGrid = stiffGrid(car, cond, stS.max); stGrid.key = key; }
+  const g = stGrid, cv = $("stMap"), { ctx, w, h } = setupCanvas(cv);
+  const L = 62, R = 120, T = 12, B = 40, pw = w - L - R, ph = h - T - B;
+  const X = (rf) => L + ((rf - g.lo) / (g.max - g.lo)) * pw, Y = (rr) => T + ph - ((rr - g.lo) / (g.max - g.lo)) * ph;
+  const cw = pw / (g.n - 1), chh = ph / (g.n - 1);
+  const pass = ["#173d2c", "#1f7a52", "#59c08a"], fail = ["#3a1c1c", "#7d3232", "#a94a4a"];
+  const colour = (m) => (m >= 0 ? ramp(pass, Math.min(1, m / 6)) : ramp(fail, Math.min(1, -m / 6)));
+  for (let i = 0; i < g.n; i++) for (let j = 0; j < g.n; j++) { const c = g.cells[i][j]; ctx.fillStyle = colour(c.margin); ctx.fillRect(X(c.rf) - cw / 2, Y(c.rr) - chh / 2, cw + 1, chh + 1); }
+  // contour lines by marching squares on the cell centres
+  const contour = (val, level, style, width, label) => {
+    ctx.strokeStyle = style; ctx.lineWidth = width; ctx.beginPath(); let lp = null;
+    for (let i = 0; i < g.n - 1; i++) for (let j = 0; j < g.n - 1; j++) {
+      const q = [g.cells[i][j], g.cells[i][j + 1], g.cells[i + 1][j + 1], g.cells[i + 1][j]], v = q.map(val), pts = [];
+      for (let k = 0; k < 4; k++) { const a = q[k], b = q[(k + 1) % 4], va = v[k], vb = v[(k + 1) % 4]; if ((va - level) * (vb - level) < 0) { const f = (level - va) / (vb - va); pts.push([X(a.rf + f * (b.rf - a.rf)), Y(a.rr + f * (b.rr - a.rr))]); } }
+      if (pts.length >= 2) { ctx.moveTo(...pts[0]); ctx.lineTo(...pts[1]); if (!lp || pts[0][1] < lp[1]) lp = pts[0]; }
+      if (pts.length === 4) { ctx.moveTo(...pts[2]); ctx.lineTo(...pts[3]); }
+    }
+    ctx.stroke();
+    if (label && lp) { ctx.fillStyle = style; ctx.font = "600 11px Inter, system-ui, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "bottom"; ctx.fillText(label, Math.min(lp[0] + 3, L + pw - 40), Math.max(lp[1] - 2, T + 12)); }
+  };
+  for (let lv = 30; lv <= 70; lv += 5) contour((c) => c.lltd, lv, "rgba(255,255,255,0.45)", 1, `${lv}%`);
+  contour((c) => c.lltd, stS.target, C.d, 2.5, `target ${fmt(stS.target, 1)}%`);
+  contour((c) => c.margin, 0, "#ffffff", 2.2, "");
+  // axes
+  ctx.fillStyle = COL.ink3; ctx.font = "10.5px Inter, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (const t of niceTicks(g.lo, g.max, 8)) if (t >= g.lo && t <= g.max) ctx.fillText(String(t), X(t), T + ph + 5);
+  ctx.fillText("Front wheel rate, N/mm", L + pw / 2, h - 16);
+  ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (const t of niceTicks(g.lo, g.max, 8)) if (t >= g.lo && t <= g.max) ctx.fillText(String(t), L - 6, Y(t));
+  ctx.save(); ctx.translate(14, T + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = "center"; ctx.fillText("Rear wheel rate, N/mm", 0, 0); ctx.restore();
+  // colour key
+  const kx = L + pw + 26; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  for (let k = 0; k <= 60; k++) { const m = 6 - k / 5; ctx.fillStyle = colour(m); ctx.fillRect(kx, T + (k / 60) * ph * 0.8, 14, ph * 0.8 / 60 + 1); }
+  ctx.fillStyle = COL.ink3; [6, 3, 0, -3, -6].forEach((m) => ctx.fillText(`${m > 0 ? "+" : ""}${m}°`, kx + 20, T + ((6 - m) / 12) * ph * 0.8));
+  ctx.fillText("tilt margin", kx - 4, T + ph * 0.8 + 16);
+  // current setup and hover
+  const cx = X(car.wheel_rate_f), cy = Y(car.wheel_rate_r);
+  ctx.fillStyle = "#f2c84b"; ctx.strokeStyle = "#000"; ctx.lineWidth = 1; ctx.beginPath();
+  for (let k = 0; k < 10; k++) { const r = k % 2 ? 4 : 10, a = -Math.PI / 2 + (k * Math.PI) / 5; ctx.lineTo(cx + r * Math.cos(a), cy + r * Math.sin(a)); } ctx.closePath(); ctx.fill(); ctx.stroke();
+  if (stS.hover) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(X(stS.hover.rf), Y(stS.hover.rr), 6, 0, 7); ctx.stroke(); }
+  cv._map = { X, Y, L, T, pw, ph, g };
+  const t = tiltLift(car, cond), d = derive(car, cond);
+  $("stKpis").innerHTML = [
+    ["Tilt test at 60°", t.angle >= 60 ? "pass" : "fail", "", "Pass = no wheel lifts at 60°."],
+    ["First wheel lifts at", fmt(t.angle, 1), "°", `Margin ${signed(t.angle - 60, 1)}°. The uphill ${t.first} wheel lifts first.`],
+    ["Lifts first", `${t.first} wheel`, "", "The end with the higher share of load transfer for its weight lifts first."],
+    ["Front share of load transfer", fmt(100 * t.lltd, 1), "%", "Lateral load transfer distribution (LLTD). A common starting point is the static front weight share plus about 5 points, then tuned on track."],
+    ["Front share of roll stiffness", fmt(100 * d.rsd, 1), "%", "How much of the springs' and anti-roll bars' resistance to body roll is at the front."],
+  ].map(kpiTile).join("");
+  $("stNote").textContent = `Assumptions: the table angle where the first uphill wheel reaches zero load, from the same load-transfer model as the lap solver (roll centres, spring and anti-roll bar roll stiffness, tyre stiffness), with the body rolling downhill (including the extra push from its own weight as it leans) and the springs extending as the load into the table falls. Not included: droop travel limits or spring preload (a wheel that runs out of droop travel lifts earlier), chassis twist, jacking forces, tyre sideways deflection, fluids moving. The anti-roll bars stay as set in the side panel. Car figures are the active setup's; the tilt test is done with the tallest driver aboard, so check the driver mass. Treat the margin as a design target, not a promise; leave a few degrees spare. The target line's starting value (static front weight + 5 points) is a common rule of thumb, not a rule.`;
+}
+function wireStiff() {
+  const card = $("stiffCard"), cv = $("stMap"), tip = $("stTip");
+  card.addEventListener("input", (e) => { if (e.target.id === "stT") { stS.target = +e.target.value; drawStiff(); } if (e.target.id === "stMax") { stS.max = +e.target.value; drawStiff(); } });
+  const at = (e) => {
+    const m = cv._map; if (!m) return null; const rc = cv.getBoundingClientRect(), x = e.clientX - rc.left, y = e.clientY - rc.top;
+    if (x < m.L || x > m.L + m.pw || y < m.T || y > m.T + m.ph) return null;
+    const i = Math.round(((m.T + m.ph - y) / m.ph) * (m.g.n - 1)), j = Math.round(((x - m.L) / m.pw) * (m.g.n - 1));
+    return { cell: m.g.cells[i][j], x, y };
+  };
+  cv.addEventListener("mousemove", (e) => {
+    const a = at(e); stS.hover = a ? a.cell : null; drawStiff();
+    if (!a) { tip.hidden = true; return; } const c = a.cell;
+    tip.hidden = false; tip.style.left = `${a.x + 14}px`; tip.style.top = `${a.y + 10}px`;
+    tip.innerHTML = `<b>Front ${fmt(c.rf, 0)} N/mm, rear ${fmt(c.rr, 0)} N/mm</b><br><span>Tilt margin</span> ${signed(c.margin, 1)}° (${c.margin >= 0 ? "pass" : "fail"}, ${c.first} lifts first)<br><span>Front share of load transfer</span> ${fmt(c.lltd, 1)} %<br><span>Click to use these springs</span>`;
+  });
+  cv.addEventListener("mouseleave", () => { tip.hidden = true; stS.hover = null; drawStiff(); });
+  cv.addEventListener("click", (e) => {
+    const a = at(e); if (!a) return;
+    for (const [k, v] of [["wheel_rate_f", a.cell.rf], ["wheel_rate_r", a.cell.rr]]) { const el = $(`in_${k}`); el.value = Math.round(v); el.dispatchEvent(new Event("input", { bubbles: true })); }
+    setTimeout(drawStiff);
+  });
 }
 function loadColour(f, lo, hi) { return ramp(SEQ, Math.min(1, Math.max(0, (f - lo) / (hi - lo || 1)))); }
 function drawTopView(cv, car, d, fz) {
@@ -2263,8 +2351,8 @@ function wire() {
   $("carTabs").onclick = (e) => { const b = e.target.closest("[data-ct]"); if (b) setCarTab(b.dataset.ct); };
   $("carCard").addEventListener("input", (e) => { const id = e.target.id; if (id === "mvV" || id === "mvAy" || id === "mvAx") { manv[{ mvV: "v", mvAy: "ay", mvAx: "ax" }[id]] = +e.target.value; drawCar(); } });
   $("carCard").addEventListener("click", (e) => { const b = e.target.closest("[data-mv]"); if (b) { [manv.v, manv.ay, manv.ax] = b.dataset.mv.split(",").map(Number); drawCar(); } });
-  $("form").addEventListener("input", () => setTimeout(() => { drawCar(); drawYmd(); }));
-  wireYmd();      // after the form has stored the new value
+  $("form").addEventListener("input", () => setTimeout(() => { drawCar(); drawYmd(); drawStiff(); }));
+  wireYmd(); wireStiff();      // after the form has stored the new value
   $("form").addEventListener("toggle", (e) => { if (view !== "car" || !e.target.open) return; const g = e.target.querySelector("summary").textContent; const t = Object.keys(CAR_TABS).find((k) => CAR_TABS[k].groups[0] === g); if (t && t !== carTab) setCarTab(t, true); }, true);
   wireSusp(); wireViewer();
   $("form").addEventListener("input", () => setTimeout(drawSusp));
@@ -2310,7 +2398,7 @@ function wire() {
   map.addEventListener("mouseleave", () => setCursor(null));
   map.addEventListener("click", (e) => mapPointer(e, true));
   $("ctable").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-n]"); if (tr) selectCorner(+tr.dataset.n); });
-  window.addEventListener("resize", () => { drawCar(); drawYmd(); drawSusp(); drawViewer(); drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
+  window.addEventListener("resize", () => { drawCar(); drawYmd(); drawStiff(); drawSusp(); drawViewer(); drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
 }
 
 wire(); wirePicker(); initEngines(); showView("overview");

@@ -98,6 +98,18 @@
       <p class="hint" id="ymdNote"></p>
     </div>
 
+    <div class="card" id="stiffCard" data-view="handling">
+      <div class="card-head"><h2>Spring choice: tilt test and cornering balance: <span id="stWhich">Setup A</span></h2></div>
+      <p class="sub">At scrutineering the car is tilted sideways on a table to 60°, and no wheel may lift (FS Rules 2026, T2.9.3 and IN 7). The map tries every pair of front and rear <b>wheel rate</b> (spring stiffness measured at the wheel) and colours it by the <b>tilt margin</b>: how many degrees past 60° the table could go before the first uphill wheel lifts. Green passes, red fails. The white lines show the <b>front share of cornering load transfer</b> (often called LLTD): when the car corners, weight moves to the outside tyres, and stiffer springs at one end make that end take more of it, which costs that end grip. More at the front means more understeer. The highlighted line is the target you set. The star is the current setup. <b>Click anywhere on the map to use those springs.</b></p>
+      <div class="ymd-ctl">
+        <label>Target front share of load transfer <input type="range" id="stT" min="30" max="70" step="0.5"><b id="stTt"></b></label>
+        <label>Wheel rates up to <input type="range" id="stMax" min="60" max="200" step="10" value="120"><b id="stMaxt"></b></label>
+      </div>
+      <div id="stKpis" class="kpis car-kpis"></div>
+      <div class="ymd-wrap"><canvas id="stMap"></canvas><div id="stTip" class="tip" hidden></div></div>
+      <p class="hint" id="stNote"></p>
+    </div>
+
     <div class="card" id="suspCard" data-view="susp">
       <div class="card-head"><h2>Suspension forces and kinematics: <span id="suWhich">Setup A</span></h2>
         <div class="seg subtabs" id="suCorner" role="tablist" aria-label="Active corner"><button data-c="0" class="on">FL</button><button data-c="1">FR</button><button data-c="2">RL</button><button data-c="3">RR</button></div></div>
