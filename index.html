@@ -33,6 +33,7 @@
     <button id="sideBtn" class="side-btn" aria-controls="side" aria-expanded="true" title="Fold the setup panel away to give the views more room">◀ Hide setup</button>
     <button data-v="overview" class="on">Overview</button>
     <button data-v="car">Car</button>
+    <button data-v="handling">Handling maps</button>
     <button data-v="susp">Suspension forces</button>
     <button data-v="lap">Lap analysis</button>
     <button data-v="viewer">Results viewer</button>
@@ -83,6 +84,32 @@
       <p class="hint" id="carNote"></p>
     </div>
 
+    <div class="card" id="ymdCard" data-view="handling">
+      <div class="card-head"><h2>Yaw moment diagram: <span id="ymdWhich">Setup A</span></h2></div>
+      <p class="sub">Shows every steady turn the car can hold at one speed, and how hard it wants to spin or straighten up in each. <b>Yaw</b> is the car turning about a vertical axis through its centre of gravity; the <b>yaw moment</b> is the twisting push from the tyres that changes it. <b>Sideslip</b> is the angle between where the car's nose points and where it is actually travelling. The simulator tries every pair of steering angle and sideslip, works out each tyre's sideways force, and plots the result: across = cornering g, up = yaw moment. On the zero line the car is <b>balanced</b> (it can hold that turn). In a left turn (right half of the plot), points above the line mean the nose is being pulled into the corner (towards <b>oversteer</b>, the rear sliding out) and points below mean the car is being pushed wide (towards <b>understeer</b>, the front sliding); a right turn is the mirror image. The furthest point right on the zero line is the most cornering the car can hold in balance at this speed.</p>
+      <div class="ymd-ctl">
+        <label>Speed <input type="range" id="ymdV" min="5" max="35" step="1" value="15"><b id="ymdVt"></b></label>
+        <label>Sideslip up to <input type="range" id="ymdB" min="4" max="15" step="1" value="8"><b id="ymdBt"></b></label>
+        <label>Steering up to <input type="range" id="ymdS" min="4" max="25" step="1" value="12"><b id="ymdSt"></b></label>
+      </div>
+      <div id="ymdKpis" class="kpis car-kpis"></div>
+      <div class="ymd-wrap"><canvas id="ymd"></canvas><div id="ymdTip" class="tip" hidden></div></div>
+      <div class="series-legend" id="ymdLegend"></div>
+      <p class="hint" id="ymdNote"></p>
+    </div>
+
+    <div class="card" id="stiffCard" data-view="handling">
+      <div class="card-head"><h2>Spring choice: tilt test and cornering balance: <span id="stWhich">Setup A</span></h2></div>
+      <p class="sub">At scrutineering the car is tilted sideways on a table to 60°, and no wheel may lift (FS Rules 2026, T2.9.3 and IN 7). The map tries every pair of front and rear <b>wheel rate</b> (spring stiffness measured at the wheel) and colours it by the <b>tilt margin</b>: how many degrees past 60° the table could go before the first uphill wheel lifts. Green passes, red fails. The white lines show the <b>front share of cornering load transfer</b> (often called LLTD): when the car corners, weight moves to the outside tyres, and stiffer springs at one end make that end take more of it, which costs that end grip. More at the front means more understeer. The highlighted line is the target you set. The star is the current setup. <b>Click anywhere on the map to use those springs.</b></p>
+      <div class="ymd-ctl">
+        <label>Target front share of load transfer <input type="range" id="stT" min="30" max="70" step="0.5"><b id="stTt"></b></label>
+        <label>Wheel rates up to <input type="range" id="stMax" min="60" max="200" step="10" value="120"><b id="stMaxt"></b></label>
+      </div>
+      <div id="stKpis" class="kpis car-kpis"></div>
+      <div class="ymd-wrap"><canvas id="stMap"></canvas><div id="stTip" class="tip" hidden></div></div>
+      <p class="hint" id="stNote"></p>
+    </div>
+
     <div class="card" id="suspCard" data-view="susp">
       <div class="card-head"><h2>Suspension forces and kinematics: <span id="suWhich">Setup A</span></h2>
         <div class="seg subtabs" id="suCorner" role="tablist" aria-label="Active corner"><button data-c="0" class="on">FL</button><button data-c="1">FR</button><button data-c="2">RL</button><button data-c="3">RR</button></div></div>
@@ -92,6 +119,11 @@
         <div class="su-stage"><canvas id="su3d"></canvas><div class="su-hud" id="suHud"></div></div>
         <div class="su-side" id="suSide"></div>
       </div>
+      <div class="hp-head"><h3 class="lsub">Hardpoints</h3>
+        <label>Layout <select id="hpLayout"><option value="generic">Generic FS layout (follows the track width, tyre size and camber in the setup)</option><option value="tbre26">TBRe26 team car (private team data)</option><option value="custom">My edited points</option></select></label>
+        <button class="ghost" id="hpReset">Undo my edits</button><button class="ghost" id="hpCsv">Download points (CSV)</button></div>
+      <p class="sub">The points that fix each suspension link, for the <b id="hpAxle">front</b> left corner (the right is its mirror image; pick FR/RL/RR above to switch axle). Axes in millimetres: <b>x</b> forward from the axle line, <b>y</b> to the left from the car's centre line, <b>z</b> up from the ground. Type a new value and the 3D view, geometry figures, kinematic curves and link forces all update. Editing any point switches the layout to "My edited points", kept in this browser.</p>
+      <div id="hpTable"></div>
       <h3 class="lsub">Kinematic curves</h3><div class="su-kin" id="suKin"></div>
       <div class="su-load" id="suLoad"></div>
       <div id="suCharts"></div>
@@ -129,6 +161,12 @@
         </div>
       </div>
     </div>
+    <div class="card" id="dataCard" data-view="overview">
+      <div class="card-head"><h3 class="lsub">Stored results <small id="dsCount"></small></h3><button id="dsRerun" class="primary">Run again everything out of date</button></div>
+      <p class="sub">Everything this page has worked out and kept, in one list, so you can see at a glance what still matches the car. <b>Current</b> means nothing it depends on has changed since it was worked out. <b>Out of date</b> means an input has changed; the reason says which, and the old result is kept until you run it again. Some results are kept in this browser between visits; others only until the page is reloaded.</p>
+      <div id="dsTable"></div>
+    </div>
+
     <div id="notice" class="notice" hidden></div>
 
     <div class="card" id="engineCard" data-view="sims">

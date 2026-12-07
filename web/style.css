@@ -428,3 +428,18 @@ body.noside .layout { grid-template-columns: minmax(0, 1fr); }
 body.noside .side { display: none; }
 /* the tab bar lives in the sticky header, so it is always at the top of the screen */
 body.picking .top .views { display: none; }
+.ymd-ctl { display: flex; gap: 22px; flex-wrap: wrap; align-items: center; margin: 6px 0 12px; font-size: 13px; color: var(--ink2); }
+.ymd-ctl label { display: flex; align-items: center; gap: 8px; }
+.ymd-ctl input[type=range] { width: 150px; accent-color: var(--accent); }
+.ymd-ctl b { color: var(--ink); min-width: 70px; display: inline-block; font-variant-numeric: tabular-nums; }
+.ymd-wrap { position: relative; }
+.ymd-wrap canvas { width: 100%; height: 520px; display: block; background: var(--bg); border-radius: 8px; }
+.hp-head { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+.hp-head label { font-size: 13px; color: var(--ink2); display: flex; gap: 8px; align-items: center; }
+.hp-table input { width: 90px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; font-variant-numeric: tabular-nums; }
+.hp-table input.changed { border-color: #d28e05; color: #f2c84b; }
+.hp-table .hp-fixed td { color: var(--ink3); }
+.hp-head select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; color: var(--ink); }
+.su-load select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; color: var(--ink); }
+.ds-act { white-space: nowrap; text-align: right; } .ds-act button { padding: 3px 9px; font-size: 12px; margin-left: 4px; }
+.ymd-ctl input.num { width: 64px; background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; } .ymd-ctl select { background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 5px 7px; }

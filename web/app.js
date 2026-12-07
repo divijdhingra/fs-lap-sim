@@ -6,8 +6,8 @@ import { BACKENDS, CAPS, LOCAL_SERVER, probe, toRunFile, runFileCsv } from "./ba
 import { rate } from "./correlation.js";
 import { stamp, badge, status } from "./status.js";
 import { info, QUICK, onTime } from "./viewer.js";
-import { corner, pose, angles, links, linkForces, motionRatio, LINKS, LINKS_REAR } from "./suspension.js";
-import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, TYRE, G } from "./carmaps.js";
+import { corner, pose, angles, links, linkForces, motionRatio, genericLayout, tbre26Layout, POINTS, LINKS, LINKS_REAR } from "./suspension.js";
+import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, ymd, tiltLift, aeroMap, rideHeights, TYRE, G } from "./carmaps.js";
 
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -685,9 +685,10 @@ function drawBadges() {
     el.innerHTML = r ? badge(r[0], r[1], esc) : "";
   }
   drawLibrary();
+  drawDataStatus();
 }
 
-function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); drawCar(); drawSusp(); drawViewer(); }
+function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); drawCar(); drawYmd(); drawStiff(); drawSusp(); drawViewer(); }
 
 // ---------- running the simulation ----------
 function schedule(delay = 300) { clearTimeout(runTimer); runTimer = setTimeout(runNow, delay); }
@@ -1614,6 +1615,7 @@ function showView(v) {
   document.querySelectorAll(".main > [data-view]").forEach((el) => el.classList.toggle("offview", el.dataset.view !== v));
   $("kpis").classList.toggle("offview", v === "sims");
   if (v === "car") setCarTab(carTab);
+  if (v === "handling") { drawYmd(); drawStiff(); }
   window.dispatchEvent(new Event("resize"));
 }
 
@@ -1689,7 +1691,13 @@ function drawCar() {
   } else if (carTab === "aero") {
     const n = 66, sp = (i) => (i * 2) / 3.6;
     const down = Array.from({ length: n }, (_, i) => d.qcl * sp(i) ** 2), drag = Array.from({ length: n }, (_, i) => d.qcd * sp(i) ** 2);
-    body.innerHTML ||= `<div class="car-grid"><div id="aeA"></div><div id="aeB"></div></div>`;
+    if (!$("aeMap")) body.innerHTML = `<div class="car-grid"><div id="aeA"></div><div id="aeB"></div></div>
+      <h3 class="lsub">Aero map: how downforce changes as the car moves</h3>
+      <p class="sub">Real wings and floors make more or less downforce as the car pitches, sits lower or higher, slides sideways (yaw: the angle between where the car points and the airflow) or rolls. An <b>aero map</b> measures that, usually in a wind tunnel or CFD, as a multiplier on the figures above (1.00 = the ClA in the setup). The map on the left is coloured by that multiplier against front and rear ride height (the gap between the floor and the ground). The dots are the car at different moments: on its springs, downforce pushes it down at speed, braking pitches the nose down and acceleration squats the rear.</p>
+      <div class="ymd-ctl"><label>Map <select id="aeMapSel"><option value="tbre-monash">TBRe "Monash" map (private team data)</option><option value="none">None: fixed coefficients</option></select></label>
+        <label>Static ride height front <input type="number" id="aeF0" min="10" max="60" step="1" class="num"> mm</label><label>rear <input type="number" id="aeR0" min="10" max="60" step="1" class="num"> mm</label></div>
+      <div id="aeMapKpis" class="kpis car-kpis"></div>
+      <div class="car-grid"><div><div class="ct"><span>Downforce multiplier against ride height (x: front, y: rear, mm)</span></div><div class="ymd-wrap"><canvas class="view" id="aeMap" style="height:380px"></canvas><div id="aeTip" class="tip" hidden></div></div></div><div id="aeC"></div></div>`;
     carChart($("aeA"), "df", "Downforce and drag against speed, N (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Downforce, front axle", "Downforce, rear axle", "Drag"],
       series: [{ data: down.map((x) => x * d.ab), colour: C.a }, { data: down.map((x) => x * (1 - d.ab)), colour: C.b }, { data: drag, colour: C.c }] });
     carChart($("aeB"), "dp", "Power to push through the air, kW (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Drag power"], series: [{ data: drag.map((f, i) => (f * sp(i)) / 1000), colour: C.c }] });
@@ -1697,7 +1705,9 @@ function drawCar() {
     const vEq = d.qcl > 0 ? Math.sqrt((d.m * G) / d.qcl) * 3.6 : Infinity;
     kp = [["Downforce at 60 km/h", fmt(d.qcl * (60 / 3.6) ** 2, 0), "N"], ["Drag at 60 km/h", fmt(d.qcd * (60 / 3.6) ** 2, 0), "N"],
       ["Lift to drag ratio", car.cd_a > 0 ? fmt(car.cl_a / car.cd_a, 2) : "–", ""], ["Downforce equals weight at", isFinite(vEq) ? fmt(vEq, 0) : "never", isFinite(vEq) ? "km/h" : ""], ["Air density", fmt(d.rho, 3), "kg/m³"]];
-    note = "Assumptions: fixed coefficients (no change with ride height, pitch, roll or yaw), fixed aero balance, still air.";
+    drawAeroMap(car, cond, d, C);
+    note = aeroUI.map === "none" ? "Assumptions: fixed coefficients (no change with ride height, pitch, roll or yaw), fixed aero balance, still air." :
+      "Aero map: TBReSim's Monash map (private team data; keep out of anything public): a 4 × 4 table of measured multipliers at 10 to 40 mm front and rear, smoothed with the same biquadratic fit TBReSim uses (outside 10 to 40 mm it is extrapolated), plus yaw and roll tables fitted with even quadratics. The map is for the TBRe car's aero package, drawn here on this setup's springs. Ride heights: linear springs and tyres in series, anti-dive and anti-squat carry their share of pitch transfer through the links, no bump stops, and ride height does not feed back into downforce. Shown for understanding only: the lap solver still uses fixed ClA and CdA, so the lap time does not include these losses yet.";
   } else if (carTab === "power") {
     const n = 71, sp = (i) => (i * 2) / 3.6, pt = powertrain(car, cond), lo = powertrain(car, cond, 0.2);
     const driven = car.drive === "AWD" ? [1, 1] : car.drive === "FWD" ? [1, 0] : [0, 1];
@@ -1744,6 +1754,244 @@ function drawCar() {
   }
   $("carKpis").innerHTML = kp.map(kpiTile).join("");
   $("carNote").textContent = note;
+}
+// ---------- Car › Aerodynamics: aero map (see carmaps.aeroMap) ----------
+const aeroUI = { map: "tbre-monash", f0: 30, r0: 30, pts: null };
+function drawAeroMap(car, cond, d, C) {
+  $("aeMapSel").value = aeroUI.map; if (document.activeElement !== $("aeF0")) $("aeF0").value = aeroUI.f0; if (document.activeElement !== $("aeR0")) $("aeR0").value = aeroUI.r0;
+  const cv = $("aeMap"), on = aeroUI.map !== "none", am = aeroMap(aeroUI.f0, aeroUI.r0);
+  const { ctx, w, h } = setupCanvas(cv), L = 46, R = 70, T = 10, B = 34, pw = w - L - R, ph = h - T - B, lo = 0, hi = 50;
+  const X = (f) => L + ((f - lo) / (hi - lo)) * pw, Y = (r) => T + ph - ((r - lo) / (hi - lo)) * ph;
+  const cmap = (m) => ramp(SEQ, Math.min(1, Math.max(0, (m - 0.75) / 0.35)));
+  const N = 50, cw = pw / N, chh = ph / N;
+  if (on) for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { ctx.fillStyle = cmap(am.cl(lo + (j + 0.5) * (hi - lo) / N, lo + (i + 0.5) * (hi - lo) / N)); ctx.fillRect(L + j * cw, T + ph - (i + 1) * chh, cw + 1, chh + 1); }
+  else { ctx.fillStyle = cmap(1); ctx.fillRect(L, T, pw, ph); }
+  if (on) { // contour lines every 0.05
+    const g = (i, j) => am.cl(lo + (j * (hi - lo)) / N, lo + (i * (hi - lo)) / N);
+    for (let lv = 0.8; lv <= 1.101; lv += 0.05) { ctx.strokeStyle = Math.abs(lv - 1) < 1e-6 ? "rgba(255,255,255,.9)" : "rgba(255,255,255,.35)"; ctx.lineWidth = Math.abs(lv - 1) < 1e-6 ? 1.6 : 1; ctx.beginPath();
+      for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) { const q = [[i, j], [i, j + 1], [i + 1, j + 1], [i + 1, j]], v = q.map(([a, b]) => g(a, b)), pts = [];
+        for (let k = 0; k < 4; k++) { const [a1, b1] = q[k], [a2, b2] = q[(k + 1) % 4], va = v[k], vb = v[(k + 1) % 4]; if ((va - lv) * (vb - lv) < 0) { const f = (lv - va) / (vb - va); pts.push([X(lo + ((b1 + f * (b2 - b1)) * (hi - lo)) / N), Y(lo + ((a1 + f * (a2 - a1)) * (hi - lo)) / N)]); } }
+        if (pts.length >= 2) { ctx.moveTo(...pts[0]); ctx.lineTo(...pts[1]); } }
+      ctx.stroke(); }
+    ctx.fillStyle = "rgba(255,255,255,.75)"; for (const f of am.table.frh) for (const r of am.table.rrh) { ctx.beginPath(); ctx.arc(X(f), Y(r), 2, 0, 7); ctx.fill(); }
+  }
+  ctx.fillStyle = COL.ink3; ctx.font = "10.5px Inter, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (let t = 0; t <= 50; t += 10) ctx.fillText(String(t), X(t), T + ph + 5);
+  ctx.fillText("Front ride height, mm", L + pw / 2, h - 15); ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (let t = 0; t <= 50; t += 10) ctx.fillText(String(t), L - 6, Y(t));
+  ctx.save(); ctx.translate(12, T + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = "center"; ctx.fillText("Rear ride height, mm", 0, 0); ctx.restore();
+  const kx = L + pw + 14; ctx.textAlign = "left";
+  for (let k = 0; k <= 40; k++) { ctx.fillStyle = cmap(1.1 - (k / 40) * 0.35); ctx.fillRect(kx, T + (k / 40) * ph * 0.8, 12, (ph * 0.8) / 40 + 1); }
+  ctx.fillStyle = COL.ink3; [1.1, 1.0, 0.9, 0.8].forEach((m) => ctx.fillText(m.toFixed(2), kx + 16, T + ((1.1 - m) / 0.35) * ph * 0.8));
+  // the car's ride heights: along a straight 0 to 120 km/h, and in key moments
+  const rh = (v, ax) => rideHeights(car, cond, aeroUI.f0, aeroUI.r0, v / 3.6, ax * G);
+  ctx.strokeStyle = "#f2c84b"; ctx.lineWidth = 2; ctx.beginPath();
+  for (let v = 0; v <= 120; v += 5) { const [f, r] = rh(v, 0); v ? ctx.lineTo(X(f), Y(r)) : ctx.moveTo(X(f), Y(r)); } ctx.stroke();
+  const moments = [["Standing", 0, 0, "#ffffff"], ["60 km/h", 60, 0, "#f2c84b"], ["110 km/h", 110, 0, "#f2c84b"], ["Braking 1.5 g at 80 km/h", 80, -1.5, C.e], ["Accelerating 1 g at 40 km/h", 40, 1, C.c]];
+  aeroUI.pts = moments.map(([n, v, ax, col]) => { const [f, r] = rh(v, ax); return { n, v, ax, f, r, col, m: on ? am.cl(f, r) : 1 }; });
+  ctx.font = "600 11px Inter, system-ui, sans-serif"; ctx.textBaseline = "middle";
+  for (const p of aeroUI.pts) { ctx.fillStyle = p.col; ctx.strokeStyle = "#000"; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(X(p.f), Y(p.r), 5.5, 0, 7); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = COL.ink; ctx.textAlign = X(p.f) > L + pw * 0.6 ? "right" : "left"; ctx.fillText(p.n, X(p.f) + (ctx.textAlign === "right" ? -9 : 9), Y(p.r) + (p.ax > 0 ? 12 : -9)); }
+  cv._map = { X, Y, L, T, pw, ph, lo, hi, am, on };
+  // yaw and roll
+  const keysY = ["Downforce", "Drag"], yawS = [{ data: sample(41, 0, 12, (y) => (on ? am.clYaw(y) : 1)), colour: C.a }, { data: sample(41, 0, 12, (y) => (on ? am.cdYaw(y) : 1)), colour: C.c }];
+  carChart($("aeC"), "yaw", "Multiplier against yaw (car sliding sideways to the airflow), (x: deg)", { n: 41, dx: 0.3, xfmt: (t) => String(+t.toFixed(1)), keys: keysY, series: yawS });
+  carChart($("aeC"), "rollm", "Multiplier against body roll, (x: deg)", { n: 31, dx: 0.1, xfmt: (t) => String(+t.toFixed(1)), keys: keysY,
+    series: [{ data: sample(31, 0, 3, (r) => (on ? am.clRoll(r) : 1)), colour: C.a }, { data: sample(31, 0, 3, (r) => (on ? am.cdRoll(r) : 1)), colour: C.c }] });
+  const pct = (m) => signed(100 * (m - 1), 1), byN = (n) => aeroUI.pts.find((p) => p.n === n);
+  const roll15 = 1.5 * d.rollPerG;
+  $("aeMapKpis").innerHTML = (on ? [
+    ["Downforce at 110 km/h vs setup figure", pct(byN("110 km/h").m), "%", "The car sits lower at speed, which moves it across the map."],
+    ["Under 1.5 g braking at 80 km/h", pct(byN("Braking 1.5 g at 80 km/h").m), "%", "The nose dives and the rear lifts."],
+    ["In a 1.5 g corner (body roll)", pct(am.clRoll(roll15)), "%", `Body roll ${fmt(roll15, 2)}° at 1.5 g with this setup's springs.`],
+    ["At 5° of yaw", pct(am.clYaw(5)), "%", "Yaw: when the car slides sideways the air meets it at an angle."],
+    ["Front ride height at 110 km/h", fmt(byN("110 km/h").f, 1), "mm", "Static height less the spring and tyre squash from downforce."],
+  ] : [["Aero map", "none", "", "Downforce is the same at every ride height, yaw and roll."]]).map(kpiTile).join("");
+}
+function wireAeroMap() {
+  $("carCard").addEventListener("change", (e) => { if (e.target.id === "aeMapSel") { aeroUI.map = e.target.value; drawCar(); } });
+  $("carCard").addEventListener("input", (e) => { const k = { aeF0: "f0", aeR0: "r0" }[e.target.id]; if (k) { const v = parseFloat(e.target.value); if (!isNaN(v) && v >= 5 && v <= 60) { aeroUI[k] = v; drawCar(); } } });
+  $("carCard").addEventListener("mousemove", (e) => {
+    const cv = e.target.id === "aeMap" ? e.target : null, tip = $("aeTip"); if (!tip) return; if (!cv || !cv._map) { tip.hidden = true; return; }
+    const m = cv._map, rc = cv.getBoundingClientRect(), x = e.clientX - rc.left, y = e.clientY - rc.top;
+    if (x < m.L || x > m.L + m.pw || y < m.T || y > m.T + m.ph) { tip.hidden = true; return; }
+    const f = m.lo + ((x - m.L) / m.pw) * (m.hi - m.lo), r = m.lo + ((m.T + m.ph - y) / m.ph) * (m.hi - m.lo);
+    tip.hidden = false; tip.style.left = `${x + 14}px`; tip.style.top = `${y + 10}px`;
+    tip.innerHTML = `<b>Front ${fmt(f, 0)} mm, rear ${fmt(r, 0)} mm</b><br><span>Downforce</span> ×${fmt(m.on ? m.am.cl(f, r) : 1, 3)}<br><span>Drag</span> ×${fmt(m.on ? m.am.cd(f, r) : 1, 3)}`;
+  });
+}
+// ---------- Handling maps: yaw moment diagram (see carmaps.ymd) ----------
+const ymdS = { v: 15, b: 8, s: 12, hover: null };
+let ymdRes = null;
+function drawYmd() {
+  if (!state.schema || view !== "handling") return;
+  const S = state.setups[state.active], car = S.car, cond = S.cond, C = LCOL();
+  $("ymdWhich").textContent = `Setup ${state.active}`;
+  $("ymdV").value = ymdS.v; $("ymdB").value = ymdS.b; $("ymdS").value = ymdS.s;
+  $("ymdVt").textContent = `${ymdS.v} m/s (${fmt(ymdS.v * 3.6, 0)} km/h)`; $("ymdBt").textContent = `±${ymdS.b}°`; $("ymdSt").textContent = `±${ymdS.s}°`;
+  const sStep = ymdS.s > 14 ? 2 : 1;
+  const r = (ymdRes = ymd(car, cond, ymdS.v, ymdS.b, ymdS.s, 1, sStep));
+  const cv = $("ymd"), { ctx, w, h } = setupCanvas(cv);
+  const L = 70, R = 14, T = 12, B = 34;
+  let xM = 0.2, yM = 100;
+  for (const row of r.grid) for (const p of row) { xM = Math.max(xM, Math.abs(p.ay / G)); yM = Math.max(yM, Math.abs(p.n)); }
+  xM *= 1.05; yM *= 1.05;
+  const X = (g) => L + ((g + xM) / (2 * xM)) * (w - L - R), Y = (n) => T + ((yM - n) / (2 * yM)) * (h - T - B);
+  ctx.font = "10.5px Inter, system-ui, sans-serif"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (const t of niceTicks(-yM, yM, 7)) {
+    ctx.strokeStyle = t === 0 ? "#6a6d6a" : "#262826"; ctx.lineWidth = t === 0 ? 1.5 : 1; ctx.beginPath(); ctx.moveTo(L, Math.round(Y(t)) + 0.5); ctx.lineTo(w - R, Math.round(Y(t)) + 0.5); ctx.stroke();
+    ctx.fillStyle = COL.ink3; ctx.fillText(String(t), L - 6, Y(t));
+  }
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (const t of niceTicks(-xM, xM, 9)) {
+    ctx.strokeStyle = t === 0 ? "#4a4d4a" : "#262826"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(Math.round(X(t)) + 0.5, T); ctx.lineTo(Math.round(X(t)) + 0.5, h - B); ctx.stroke();
+    ctx.fillStyle = COL.ink3; ctx.fillText(String(t), X(t), h - B + 5);
+  }
+  ctx.fillText("Cornering, g (turning right −, left +)", (L + w - R) / 2, h - 14);
+  ctx.save(); ctx.translate(12, (T + h - B) / 2); ctx.rotate(-Math.PI / 2); ctx.textBaseline = "middle"; ctx.fillText("Yaw moment, N·m (+ turns the nose left)", 0, 0); ctx.restore();
+  ctx.fillStyle = COL.ink3; ctx.textAlign = "left"; ctx.textBaseline = "top";
+  ctx.fillText("↑ nose pulled into a left turn / out of a right turn", L + 6, T + 4);
+  ctx.textBaseline = "bottom"; ctx.fillText("↓ nose pulled into a right turn / out of a left turn", L + 6, h - B - 4);
+  // constant-sideslip lines (thin, orange) then constant-steer lines (blue)
+  ctx.lineJoin = "round";
+  r.betas.forEach((be, j) => {
+    ctx.strokeStyle = C.b; ctx.globalAlpha = be === 0 ? 0.95 : 0.45; ctx.lineWidth = be === 0 ? 1.8 : 1; ctx.beginPath();
+    r.grid.forEach((row, i) => { const p = row[j]; i ? ctx.lineTo(X(p.ay / G), Y(p.n)) : ctx.moveTo(X(p.ay / G), Y(p.n)); }); ctx.stroke();
+  });
+  r.steers.forEach((s, i) => {
+    ctx.strokeStyle = C.a; ctx.globalAlpha = s === 0 ? 1 : 0.7; ctx.lineWidth = s === 0 ? 2.2 : 1.2; ctx.beginPath();
+    r.grid[i].forEach((p, j) => (j ? ctx.lineTo(X(p.ay / G), Y(p.n)) : ctx.moveTo(X(p.ay / G), Y(p.n)))); ctx.stroke();
+  });
+  ctx.globalAlpha = 1;
+  // balanced turns on the zero line, and the best one
+  ctx.fillStyle = C.c; for (const t of r.trim) { ctx.beginPath(); ctx.arc(X(t.ay / G), Y(0), 2.6, 0, 7); ctx.fill(); }
+  if (r.best) {
+    const bx = X(r.best.ay / G), by = Y(0);
+    ctx.strokeStyle = C.c; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(bx, by, 7, 0, 7); ctx.stroke();
+    ctx.fillStyle = COL.ink; ctx.textAlign = "right"; ctx.textBaseline = "bottom"; ctx.font = "600 11.5px Inter, system-ui, sans-serif";
+    ctx.fillText(`most balanced cornering ${fmt(r.best.ay / G, 2)} g`, bx - 10, by - 8);
+  }
+  if (ymdS.hover) { const p = ymdS.hover; ctx.strokeStyle = COL.ink; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(X(p.ay / G), Y(p.n), 5, 0, 7); ctx.stroke(); }
+  cv._map = { X, Y };
+  $("ymdLegend").innerHTML = `<span><i class="sw" style="background:${C.a}"></i>Same steering angle (every ${sStep}°, thick = straight ahead)</span><span><i class="sw" style="background:${C.b}"></i>Same sideslip (every 1°, thick = none)</span><span><i class="sw" style="background:${C.c}"></i>Balanced turns (yaw moment zero)</span>`;
+  // what limits the car at its most balanced turn: whichever axle's tyres are past their peak slip angle
+  let lim = "–", limTip = "";
+  if (r.best) {
+    const f = Math.abs(r.best.af) / r.peak, re = Math.abs(r.best.ar) / r.peak;
+    lim = f >= re ? "front tyres" : "rear tyres";
+    limTip = `At the balanced limit the front tyres are at ${fmt(100 * f, 0)}% and the rear at ${fmt(100 * re, 0)}% of the slip angle that gives peak grip. If the front gives up first the car runs wide at the limit (limit understeer); if the rear gives up first it spins (limit oversteer).`;
+  }
+  const kp = [
+    ["Most cornering in balance", r.best ? fmt(r.best.ay / G, 2) : "–", "g", "The furthest-right point where the yaw moment is zero: the hardest steady turn the car can hold at this speed."],
+    ["Most cornering at any balance", fmt(r.ayMax / G, 2), "g", "The furthest-right point on the whole diagram. If it is well beyond the balanced figure, the car has grip it cannot use without a yaw moment from elsewhere (for example torque vectoring)."],
+    ["What gives up first", lim, "", limTip],
+    ["Straight-line stability", `${fmt(r.stab, 0)}`, "N·m/deg", "Yaw moment for each degree of sideslip, driving straight, before the car has started to rotate. Positive means the car swings back in line by itself (stable); negative means it keeps turning (unstable)."],
+    ["Steering response", fmt(r.ctrl, 0), "N·m/deg", "Yaw moment from each degree of front steer, driving straight, before the car has started to rotate. Bigger means the car turns in more eagerly."],
+  ];
+  $("ymdKpis").innerHTML = kp.map(kpiTile).join("");
+  $("ymdNote").textContent = `Assumptions: steady turn at a constant ${ymdS.v} m/s (yaw rate = cornering acceleration / speed), tyre loads including downforce and load transfer as the lap solver works them out, the same tyre curves as the Car › Tyres tab, track grip from Conditions. Not included: drive or brake force, so no torque vectoring; camber, toe and Ackermann steering; tyre aligning moment; steering compliance. Steering angle is the angle of the front wheels on the road, not of the steering wheel. Hover the diagram to read any point.`;
+}
+function wireYmd() {
+  const card = $("ymdCard"), cv = $("ymd"), tip = $("ymdTip");
+  card.addEventListener("input", (e) => { const k = { ymdV: "v", ymdB: "b", ymdS: "s" }[e.target.id]; if (k) { ymdS[k] = +e.target.value; ymdS.hover = null; drawYmd(); } });
+  cv.addEventListener("mousemove", (e) => {
+    if (!ymdRes || !cv._map) return;
+    const rc = cv.getBoundingClientRect(), mx = e.clientX - rc.left, my = e.clientY - rc.top; let best = null, bd = 400;
+    for (const row of ymdRes.grid) for (const p of row) { const dx = cv._map.X(p.ay / G) - mx, dy = cv._map.Y(p.n) - my, dd = dx * dx + dy * dy; if (dd < bd) { bd = dd; best = p; } }
+    ymdS.hover = best; drawYmd();
+    if (!best) { tip.hidden = true; return; }
+    tip.hidden = false; tip.style.left = `${mx + 14}px`; tip.style.top = `${my + 10}px`;
+    tip.innerHTML = `<b>Steering ${signed(best.steer, 0)}°, sideslip ${signed(best.beta, 0)}°</b><br><span>Cornering</span> ${signed(best.ay / G, 2)} g<br><span>Yaw moment</span> ${signed(best.n, 0)} N·m<br><span>Slip angle front / rear</span> ${signed(best.af, 1)}° / ${signed(best.ar, 1)}°`;
+  });
+  cv.addEventListener("mouseleave", () => { tip.hidden = true; ymdS.hover = null; drawYmd(); });
+}
+// ---------- Handling maps: spring choice from the tilt test and load-transfer balance ----------
+const stS = { target: null, max: 120, hover: null };
+let stGrid = null;
+function stiffGrid(car, cond, max) {
+  const n = 36, lo = 10, rates = Array.from({ length: n }, (_, i) => lo + ((max - lo) * i) / (n - 1));
+  const cells = rates.map((rr) => rates.map((rf) => { const t = tiltLift({ ...car, wheel_rate_f: rf, wheel_rate_r: rr }, cond); return { rf, rr, margin: t.angle - 60, lltd: 100 * t.lltd, first: t.first }; }));
+  return { rates, cells, n, lo, max };
+}
+function drawStiff() {
+  if (!state.schema || view !== "handling") return;
+  const S = state.setups[state.active], car = S.car, cond = S.cond, C = LCOL();
+  if (stS.target == null) stS.target = Math.round(2 * (car.weight_front + 5)) / 2;
+  $("stWhich").textContent = `Setup ${state.active}`;
+  $("stT").value = stS.target; $("stTt").textContent = `${fmt(stS.target, 1)} %`; $("stMax").value = stS.max; $("stMaxt").textContent = `${stS.max} N/mm`;
+  const key = JSON.stringify([car, cond.track_grip, stS.max]);
+  if (!stGrid || stGrid.key !== key) { stGrid = stiffGrid(car, cond, stS.max); stGrid.key = key; }
+  const g = stGrid, cv = $("stMap"), { ctx, w, h } = setupCanvas(cv);
+  const L = 62, R = 120, T = 12, B = 40, pw = w - L - R, ph = h - T - B;
+  const X = (rf) => L + ((rf - g.lo) / (g.max - g.lo)) * pw, Y = (rr) => T + ph - ((rr - g.lo) / (g.max - g.lo)) * ph;
+  const cw = pw / (g.n - 1), chh = ph / (g.n - 1);
+  const pass = ["#173d2c", "#1f7a52", "#59c08a"], fail = ["#3a1c1c", "#7d3232", "#a94a4a"];
+  const colour = (m) => (m >= 0 ? ramp(pass, Math.min(1, m / 6)) : ramp(fail, Math.min(1, -m / 6)));
+  for (let i = 0; i < g.n; i++) for (let j = 0; j < g.n; j++) { const c = g.cells[i][j]; ctx.fillStyle = colour(c.margin); ctx.fillRect(X(c.rf) - cw / 2, Y(c.rr) - chh / 2, cw + 1, chh + 1); }
+  // contour lines by marching squares on the cell centres
+  const contour = (val, level, style, width, label) => {
+    ctx.strokeStyle = style; ctx.lineWidth = width; ctx.beginPath(); let lp = null;
+    for (let i = 0; i < g.n - 1; i++) for (let j = 0; j < g.n - 1; j++) {
+      const q = [g.cells[i][j], g.cells[i][j + 1], g.cells[i + 1][j + 1], g.cells[i + 1][j]], v = q.map(val), pts = [];
+      for (let k = 0; k < 4; k++) { const a = q[k], b = q[(k + 1) % 4], va = v[k], vb = v[(k + 1) % 4]; if ((va - level) * (vb - level) < 0) { const f = (level - va) / (vb - va); pts.push([X(a.rf + f * (b.rf - a.rf)), Y(a.rr + f * (b.rr - a.rr))]); } }
+      if (pts.length >= 2) { ctx.moveTo(...pts[0]); ctx.lineTo(...pts[1]); if (!lp || pts[0][1] < lp[1]) lp = pts[0]; }
+      if (pts.length === 4) { ctx.moveTo(...pts[2]); ctx.lineTo(...pts[3]); }
+    }
+    ctx.stroke();
+    if (label && lp) { ctx.fillStyle = style; ctx.font = "600 11px Inter, system-ui, sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "bottom"; ctx.fillText(label, Math.min(lp[0] + 3, L + pw - 40), Math.max(lp[1] - 2, T + 12)); }
+  };
+  for (let lv = 30; lv <= 70; lv += 5) contour((c) => c.lltd, lv, "rgba(255,255,255,0.45)", 1, `${lv}%`);
+  contour((c) => c.lltd, stS.target, C.d, 2.5, `target ${fmt(stS.target, 1)}%`);
+  contour((c) => c.margin, 0, "#ffffff", 2.2, "");
+  // axes
+  ctx.fillStyle = COL.ink3; ctx.font = "10.5px Inter, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (const t of niceTicks(g.lo, g.max, 8)) if (t >= g.lo && t <= g.max) ctx.fillText(String(t), X(t), T + ph + 5);
+  ctx.fillText("Front wheel rate, N/mm", L + pw / 2, h - 16);
+  ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (const t of niceTicks(g.lo, g.max, 8)) if (t >= g.lo && t <= g.max) ctx.fillText(String(t), L - 6, Y(t));
+  ctx.save(); ctx.translate(14, T + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = "center"; ctx.fillText("Rear wheel rate, N/mm", 0, 0); ctx.restore();
+  // colour key
+  const kx = L + pw + 26; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+  for (let k = 0; k <= 60; k++) { const m = 6 - k / 5; ctx.fillStyle = colour(m); ctx.fillRect(kx, T + (k / 60) * ph * 0.8, 14, ph * 0.8 / 60 + 1); }
+  ctx.fillStyle = COL.ink3; [6, 3, 0, -3, -6].forEach((m) => ctx.fillText(`${m > 0 ? "+" : ""}${m}°`, kx + 20, T + ((6 - m) / 12) * ph * 0.8));
+  ctx.fillText("tilt margin", kx - 4, T + ph * 0.8 + 16);
+  // current setup and hover
+  const cx = X(car.wheel_rate_f), cy = Y(car.wheel_rate_r);
+  ctx.fillStyle = "#f2c84b"; ctx.strokeStyle = "#000"; ctx.lineWidth = 1; ctx.beginPath();
+  for (let k = 0; k < 10; k++) { const r = k % 2 ? 4 : 10, a = -Math.PI / 2 + (k * Math.PI) / 5; ctx.lineTo(cx + r * Math.cos(a), cy + r * Math.sin(a)); } ctx.closePath(); ctx.fill(); ctx.stroke();
+  if (stS.hover) { ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(X(stS.hover.rf), Y(stS.hover.rr), 6, 0, 7); ctx.stroke(); }
+  cv._map = { X, Y, L, T, pw, ph, g };
+  const t = tiltLift(car, cond), d = derive(car, cond);
+  $("stKpis").innerHTML = [
+    ["Tilt test at 60°", t.angle >= 60 ? "pass" : "fail", "", "Pass = no wheel lifts at 60°."],
+    ["First wheel lifts at", fmt(t.angle, 1), "°", `Margin ${signed(t.angle - 60, 1)}°. The uphill ${t.first} wheel lifts first.`],
+    ["Lifts first", `${t.first} wheel`, "", "The end with the higher share of load transfer for its weight lifts first."],
+    ["Front share of load transfer", fmt(100 * t.lltd, 1), "%", "Lateral load transfer distribution (LLTD). A common starting point is the static front weight share plus about 5 points, then tuned on track."],
+    ["Front share of roll stiffness", fmt(100 * d.rsd, 1), "%", "How much of the springs' and anti-roll bars' resistance to body roll is at the front."],
+  ].map(kpiTile).join("");
+  $("stNote").textContent = `Assumptions: the table angle where the first uphill wheel reaches zero load, from the same load-transfer model as the lap solver (roll centres, spring and anti-roll bar roll stiffness, tyre stiffness), with the body rolling downhill (including the extra push from its own weight as it leans) and the springs extending as the load into the table falls. Not included: droop travel limits or spring preload (a wheel that runs out of droop travel lifts earlier), chassis twist, jacking forces, tyre sideways deflection, fluids moving. The anti-roll bars stay as set in the side panel. Car figures are the active setup's; the tilt test is done with the tallest driver aboard, so check the driver mass. Treat the margin as a design target, not a promise; leave a few degrees spare. The target line's starting value (static front weight + 5 points) is a common rule of thumb, not a rule.`;
+}
+function wireStiff() {
+  const card = $("stiffCard"), cv = $("stMap"), tip = $("stTip");
+  card.addEventListener("input", (e) => { if (e.target.id === "stT") { stS.target = +e.target.value; drawStiff(); } if (e.target.id === "stMax") { stS.max = +e.target.value; drawStiff(); } });
+  const at = (e) => {
+    const m = cv._map; if (!m) return null; const rc = cv.getBoundingClientRect(), x = e.clientX - rc.left, y = e.clientY - rc.top;
+    if (x < m.L || x > m.L + m.pw || y < m.T || y > m.T + m.ph) return null;
+    const i = Math.round(((m.T + m.ph - y) / m.ph) * (m.g.n - 1)), j = Math.round(((x - m.L) / m.pw) * (m.g.n - 1));
+    return { cell: m.g.cells[i][j], x, y };
+  };
+  cv.addEventListener("mousemove", (e) => {
+    const a = at(e); stS.hover = a ? a.cell : null; drawStiff();
+    if (!a) { tip.hidden = true; return; } const c = a.cell;
+    tip.hidden = false; tip.style.left = `${a.x + 14}px`; tip.style.top = `${a.y + 10}px`;
+    tip.innerHTML = `<b>Front ${fmt(c.rf, 0)} N/mm, rear ${fmt(c.rr, 0)} N/mm</b><br><span>Tilt margin</span> ${signed(c.margin, 1)}° (${c.margin >= 0 ? "pass" : "fail"}, ${c.first} lifts first)<br><span>Front share of load transfer</span> ${fmt(c.lltd, 1)} %<br><span>Click to use these springs</span>`;
+  });
+  cv.addEventListener("mouseleave", () => { tip.hidden = true; stS.hover = null; drawStiff(); });
+  cv.addEventListener("click", (e) => {
+    const a = at(e); if (!a) return;
+    for (const [k, v] of [["wheel_rate_f", a.cell.rf], ["wheel_rate_r", a.cell.rr]]) { const el = $(`in_${k}`); el.value = Math.round(v); el.dispatchEvent(new Event("input", { bubbles: true })); }
+    setTimeout(drawStiff);
+  });
 }
 function loadColour(f, lo, hi) { return ramp(SEQ, Math.min(1, Math.max(0, (f - lo) / (hi - lo || 1)))); }
 function drawTopView(cv, car, d, fz) {
@@ -1813,12 +2061,47 @@ function drawSideView(cv, car, d, fz) {
 // link over the whole lap.
 const CORNER_NAMES = ["FL", "FR", "RL", "RR"];
 const su = { corner: 0, bump: [0, 0, 0, 0], rack: 0, roll: 0, at: null, src: "lap", custom: [0, 1500, 1000], yaw: -0.9, pitch: 0.42, zoom: 1, key: "", geo: null, lapF: null };
+// Hardpoint layout: generic (follows the setup), the TBRe26 car, or the user's edited copy (kept in this browser).
+const HP_KEY = "fslap.hardpoints.v1";
+su.layout = "generic"; su.mine = null;
+try { const h = JSON.parse(localStorage.getItem(HP_KEY)); if (h && h.front && h.rear) { su.mine = h; su.layout = "custom"; } } catch { /* none saved */ }
+function suLayout(car) { return su.layout === "tbre26" ? tbre26Layout() : su.layout === "custom" && su.mine ? su.mine : genericLayout(car); }
 function suGeometry(car) {
-  const key = JSON.stringify([car.track_f, car.track_r, car.tyre_radius, car.camber_f, car.camber_r]);
-  if (su.key !== key) { su.key = key; su.geo = { front: suCorner("front", car), rear: suCorner("rear", car) }; su.lapF = null; }
+  const lay = suLayout(car), key = JSON.stringify(lay);
+  if (su.key !== key) { su.key = key; su.geo = { front: corner("front", car, lay), rear: corner("rear", car, lay) }; su.lapF = null; }
   return su.geo;
 }
-const suCorner = (axle, car) => corner(axle, car);
+function drawHardpoints(car) {
+  const lay = suLayout(car), axle = su.corner < 2 ? "front" : "rear", L = lay[axle];
+  $("hpLayout").value = su.layout; $("hpAxle").textContent = axle; $("hpReset").hidden = su.layout !== "custom";
+  const base = su.mine && su.mine.from ? (su.mine.from === "tbre26" ? tbre26Layout() : genericLayout(car))[axle] : null;
+  const cell = (k, i) => { const v = L.pts[k][i], moved = base && Math.abs(base.pts[k][i] - v) > 1e-6;
+    return `<td><input type="number" step="1" data-hp="${k}" data-i="${i}" value="${+v.toFixed(1)}" class="${moved ? "changed" : ""}"${moved ? ` title="was ${+base.pts[k][i].toFixed(1)}"` : ""}></td>`; };
+  const html = `<table class="otable hp-table"><tr><th>Point</th><th>x, mm (forward)</th><th>y, mm (left)</th><th>z, mm (up)</th></tr>` +
+    POINTS.map(([k, label]) => `<tr><td>${label}</td>${[0, 1, 2].map((i) => cell(k, i)).join("")}</tr>`).join("") +
+    `<tr class="hp-fixed"><td>Wheel: half track / tyre radius / static camber</td><td colspan="3">${fmt(L.halfT, 0)} mm / ${fmt(L.R, 1)} mm / ${fmt(L.camber, 2)}°${su.layout === "generic" ? " (from the setup)" : ""}</td></tr></table>`;
+  if (!$("hpTable").contains(document.activeElement)) $("hpTable").innerHTML = html;
+}
+function wireHardpoints() {
+  const save = () => { try { localStorage.setItem(HP_KEY, JSON.stringify(su.mine)); } catch { /* storage full */ } };
+  $("hpLayout").addEventListener("change", (e) => {
+    const v = e.target.value, car = state.setups.A.car;
+    if (v === "custom" && !su.mine) { su.mine = { ...JSON.parse(JSON.stringify(suLayout(car))), name: "custom", from: su.layout }; save(); }
+    su.layout = v; drawSusp();
+  });
+  $("hpTable").addEventListener("change", (e) => {
+    const t = e.target; if (!t.dataset.hp) return; const v = parseFloat(t.value); if (isNaN(v)) return;
+    const car = state.setups.A.car, axle = su.corner < 2 ? "front" : "rear";
+    if (su.layout !== "custom") su.mine = { ...JSON.parse(JSON.stringify(suLayout(car))), name: "custom", from: su.layout };
+    su.layout = "custom"; su.mine[axle].pts[t.dataset.hp][+t.dataset.i] = v; save(); t.blur(); drawSusp();
+  });
+  $("hpReset").addEventListener("click", () => { const from = (su.mine && su.mine.from) || "generic"; su.mine = null; try { localStorage.removeItem(HP_KEY); } catch { /* ignore */ } su.layout = from; drawSusp(); });
+  $("hpCsv").addEventListener("click", () => {
+    const lay = suLayout(state.setups.A.car), rows = [["axle", "point", "x_mm_forward", "y_mm_left", "z_mm_up"]];
+    for (const axle of ["front", "rear"]) for (const [k, label] of POINTS) rows.push([axle, label, ...lay[axle].pts[k].map((x) => +x.toFixed(3))]);
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([rows.map((r) => r.join(",")).join("\n")], { type: "text/csv" })); a.download = `hardpoints-${su.layout}.csv`; a.click();
+  });
+}
 // Tyre force on each corner at lap point i: [Fx, Fy, Fz] in car axes (N), FL FR RL RR.
 // Lateral force: axle share by static weight split, shared between the two tyres by load.
 // Drive or brake force: total from the car's acceleration plus drag and rolling resistance;
@@ -1836,7 +2119,7 @@ function tyreForces(res, setup, i) {
 // A right-hand corner is the left one mirrored: y and the sideways force change sign.
 const mirrorF = (F, k) => (k % 2 ? [F[0], -F[1], F[2]] : F);
 function suPose(k, car) {
-  const g = suGeometry(car), c = k < 2 ? g.front : g.rear, half = (k < 2 ? car.track_f : car.track_r) * 500;
+  const g = suGeometry(car), c = k < 2 ? g.front : g.rear, half = c.halfT;
   const rollBump = half * Math.tan((su.roll * Math.PI) / 180) * (k % 2 ? 1 : -1);          // body rolls right: right side compresses
   c.pose = { rv: [0, 0, 0], t: [0, 0, 0] };
   const p = pose(c, su.bump[k] + rollBump, k < 2 ? (k % 2 ? -su.rack : su.rack) : 0), a = angles(c, p);
@@ -1891,6 +2174,7 @@ function drawSusp() {
     `<h3>Link forces: ${CORNER_NAMES[k]}, N</h3><table>` + names.map((nm, j) => `<tr><td>${nm}</td><td class="${N.f && N.f[j] >= 0 ? "t" : "c"}">${N.f ? signed(N.f[j], 0) : "–"}</td></tr>`).join("") +
     row("Tyre force Fx / Fy / Fz", N.F.map((x) => fmt(x, 0)).join(" / ")) + `</table>`;
   drawSu3d(poses, now, car);
+  drawHardpoints(car);
   // kinematic curves of the active corner against wheel travel (body-relative camber; rack as set)
   const rk = k < 2 ? (k % 2 ? -su.rack : su.rack) : 0, kin = { cam: [], toe: [], rc: [], mr: [] };
   P.c.pose = { rv: [0, 0, 0], t: [0, 0, 0] };
@@ -1916,7 +2200,7 @@ function drawSusp() {
     $("suWorst").innerHTML = `<h3 class="lsub">Worst case over the lap, every corner (kN, at distance m). Click a cell to go there.</h3><table class="otable su-worst"><tr><th>Link</th>${CORNER_NAMES.map((c) => `<th>${c} most tension</th><th>${c} most compression</th>`).join("")}</tr>` +
       LINKS.map((nm, j) => `<tr><td>${j === 5 ? "Tie rod / toe link" : nm}</td>${all.map((arr) => [1, -1].map((sg) => { const [v, at] = worst(arr, j, sg); return Math.abs(v) < 1 ? `<td class="none">never</td>` : `<td data-at="${at}" class="${sg > 0 ? "t" : "c"}" style="cursor:pointer">${fmt(v / 1000, 2)} <small>@ ${fmt(at * ds, 0)}</small></td>`; }).join("")).join("")}</tr>`).join("") + `</table>`;
   } else { host.innerHTML = ""; $("suWorst").innerHTML = su.src === "lap" ? `<p class="hint">Waiting for the lap to be simulated.</p>` : ""; }
-  $("suNote").textContent = "Assumptions: generic Formula Student hardpoints (not any team's car) scaled to the track width and tyre radius set on the page; static camber from Setup A; six two-force links with the pushrod acting on the upright near the lower ball joint (the rocker, spring and anti-roll bar beyond the pushrod are not modelled); no tyre aligning moment or rolling resistance moment. Along the lap, forces use the static geometry (wheel travel during the lap is not applied), the axle's sideways force split by the static weight distribution (torque vectoring ignored) and each axle's force shared between its tyres by load. Motion ratio here is wheel travel per unit of pushrod length change.";
+  $("suNote").textContent = (su.layout === "tbre26" ? "Layout: TBRe26 hardpoints from TBReSim (private team data; keep out of anything public). Its own half track, tyre radius and −0.5° static camber are used here, not the setup's. The real front pushrod sits on the lower wishbone and the rear on the upper wishbone; here both act on the upright at the same point, which slightly changes motion ratios and link forces. " : su.layout === "custom" ? "Layout: your edited points. " : "") + "Assumptions: unless TBRe26 is chosen, generic Formula Student hardpoints (not any team's car) scaled to the track width and tyre radius set on the page with static camber from Setup A; six two-force links with the pushrod acting on the upright near the lower ball joint (the rocker, spring and anti-roll bar beyond the pushrod are not modelled); no tyre aligning moment or rolling resistance moment. Along the lap, forces use the static geometry (wheel travel during the lap is not applied), the axle's sideways force split by the static weight distribution (torque vectoring ignored) and each axle's force shared between its tyres by load. Motion ratio here is wheel travel per unit of pushrod length change.";
 }
 function drawSu3d(poses, now, car) {
   const cv = $("su3d"), { ctx, w, h } = setupCanvas(cv), cy = Math.cos(su.yaw), sy = Math.sin(su.yaw), cp = Math.cos(su.pitch), sp = Math.sin(su.pitch);
@@ -2085,7 +2369,7 @@ async function runBaseline(ids) {
       blFull[id] = r;
       baseline[id] = { time: r.time, finished: r.finished, capKw: r.capKw || null, energy: r.energy_kwh, laps: r.laps, st: stamp(deps) };
     } catch (err) { baseline[id] = { error: err.message, st: stamp(deps) }; }
-    blBusy.delete(id); saveBaseline(); drawBaseline(); drawConfig();
+    blBusy.delete(id); saveBaseline(); drawBaseline(); drawConfig(); drawDataStatus();
   }));
 }
 function drawBaseline() {
@@ -2105,6 +2389,47 @@ function drawBaseline() {
     <p class="hint">Points use the fastest-car times on the Studies view (placeholders until a real results sheet is typed in).</p>`;
 }
 
+// ---------- overview: every stored result in one list (like a desktop tool's data status page) ----------
+function dataItems() {
+  const items = [], A = setupDeps(state.setups.A, "Setup A: ");
+  for (const ev of EVENTS) { const b = baseline[ev.id];
+    items.push({ name: `Baseline: ${ev.name}`, what: b && !b.error ? (b.finished ? `${fmtTime(b.time)} s` : "did not finish") : "–", st: b && b.st, now: A, kept: "browser", view: "overview", rerun: () => runBaseline([ev.id]), del: b ? () => { delete baseline[ev.id]; saveBaseline(); drawBaseline(); } : null }); }
+  items.push({ name: "Sensitivity sweep", what: sweepData ? `${sweepData.p.label} on ${sweepData.track}` : "–", st: sweepData && sweepData.st, now: sweepData && sweepDeps(sweepData.which, state.trackId, sweepData.scope, sweepData.key), kept: "until reload", view: "studies", rerun: sweepData ? () => $("swRun").click() : null });
+  items.push({ name: "Setup optimiser", what: optSt ? "faster setup found for one event" : "–", st: optSt, now: optSt && optDeps(state.trackId, state.setups.A), kept: "until reload", view: "studies", rerun: optSt ? () => $("optRun").click() : null });
+  items.push({ name: "Formula Student points", what: pointRuns ? `${Object.keys(pointRuns).join(" and ")}` : "–", st: pointsSt, now: pointsSt && pointsDeps(Object.keys(pointRuns)), kept: "until reload", view: "studies", rerun: pointsSt ? () => $("ptsRun").click() : null });
+  items.push({ name: "Points for the money", what: costRows ? `${costRows.length} upgrades ranked` : "–", st: costSt, now: costSt && costDeps(), kept: "until reload", view: "studies", rerun: costSt ? () => $("costRun").click() : null });
+  for (const r of local.runs) items.push({ name: `Team sim run: ${runLabel(r)}`, what: (() => { const sc = r.rf.scalars, lt = sc.tbresim_lap_time_s ?? sc.lap_time_s; return lt != null ? `${fmt(lt, 2)} s` : "–"; })(), st: r.st || { at: r.created, deps: {} }, now: r.st ? localDeps(r.rf.header.track) : null, kept: "browser", view: "sims", del: () => { local.runs = local.runs.filter((q) => q.id !== r.id); saveRuns(); drawLibrary(); } });
+  return items;
+}
+function drawDataStatus() {
+  if (!state.schema || !$("dsTable")) return;
+  const items = dataItems();
+  let cur = 0, stale = 0, missing = 0;
+  const rows = items.map((it, i) => {
+    const s = status(it.st, it.now).state; if (s === "current") cur++; else if (s === "stale") stale++; else if (s === "missing") missing++;
+    return `<tr><td>${esc(it.name)}</td><td>${esc(it.what)}</td><td class="rstat">${badge(it.st, it.now, esc)}</td><td>${it.kept === "browser" ? "this browser" : "until the page is reloaded"}</td>
+      <td class="ds-act"><button class="ghost" data-dsview="${it.view}">Show</button>${it.rerun ? `<button class="ghost" data-dsrun="${i}">Run again</button>` : ""}${it.del ? `<button class="ghost" data-dsdel="${i}">Delete</button>` : ""}</td></tr>`;
+  });
+  $("dsCount").textContent = `${items.length} items · ${cur} current · ${stale} out of date · ${missing} not run yet`;
+  $("dsRerun").disabled = !items.some((it, i) => it.rerun && status(it.st, it.now).state === "stale") || blBusy.size > 0;
+  $("dsTable").innerHTML = `<table class="otable ds"><tr><th>Result</th><th>What it holds</th><th>Status</th><th>Kept in</th><th></th></tr>${rows.join("")}</table>
+    <p class="hint">"Run again" repeats the result with today's inputs. Sweeps, the optimiser and the points tables use what is set on the Studies view now. Team sim runs are checked against the team sim's stored laps when it is connected, and are run again from the Simulators view.</p>`;
+  $("dsTable")._items = items;
+}
+function wireDataStatus() {
+  $("dsTable").addEventListener("click", (e) => {
+    const t = e.target, items = $("dsTable")._items || [];
+    if (t.dataset.dsview) { showView(t.dataset.dsview); window.scrollTo(0, 0); }
+    else if (t.dataset.dsrun) items[+t.dataset.dsrun].rerun();
+    else if (t.dataset.dsdel) { items[+t.dataset.dsdel].del(); drawDataStatus(); }
+  });
+  $("dsRerun").addEventListener("click", () => {
+    const items = dataItems(), stale = items.filter((it) => it.rerun && status(it.st, it.now).state === "stale");
+    const bl = EVENTS.filter((ev) => stale.some((it) => it.name === `Baseline: ${ev.name}`)).map((ev) => ev.id);
+    if (bl.length) runBaseline(bl);
+    stale.filter((it) => !it.name.startsWith("Baseline")).forEach((it) => it.rerun());
+  });
+}
 // ---------- overview: configuration check ----------
 // OK = passes, Check = breaks a rule or looks wrong, To do = cannot be judged yet.
 // Rules checked against the Formula Student Rules 2026 v1.0 where a number is given.
@@ -2177,7 +2502,8 @@ function wire() {
   $("carTabs").onclick = (e) => { const b = e.target.closest("[data-ct]"); if (b) setCarTab(b.dataset.ct); };
   $("carCard").addEventListener("input", (e) => { const id = e.target.id; if (id === "mvV" || id === "mvAy" || id === "mvAx") { manv[{ mvV: "v", mvAy: "ay", mvAx: "ax" }[id]] = +e.target.value; drawCar(); } });
   $("carCard").addEventListener("click", (e) => { const b = e.target.closest("[data-mv]"); if (b) { [manv.v, manv.ay, manv.ax] = b.dataset.mv.split(",").map(Number); drawCar(); } });
-  $("form").addEventListener("input", () => setTimeout(drawCar));      // after the form has stored the new value
+  $("form").addEventListener("input", () => setTimeout(() => { drawCar(); drawYmd(); drawStiff(); }));
+  wireYmd(); wireStiff(); wireHardpoints(); wireDataStatus(); wireAeroMap();      // after the form has stored the new value
   $("form").addEventListener("toggle", (e) => { if (view !== "car" || !e.target.open) return; const g = e.target.querySelector("summary").textContent; const t = Object.keys(CAR_TABS).find((k) => CAR_TABS[k].groups[0] === g); if (t && t !== carTab) setCarTab(t, true); }, true);
   wireSusp(); wireViewer();
   $("form").addEventListener("input", () => setTimeout(drawSusp));
@@ -2223,7 +2549,7 @@ function wire() {
   map.addEventListener("mouseleave", () => setCursor(null));
   map.addEventListener("click", (e) => mapPointer(e, true));
   $("ctable").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-n]"); if (tr) selectCorner(+tr.dataset.n); });
-  window.addEventListener("resize", () => { drawCar(); drawSusp(); drawViewer(); drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
+  window.addEventListener("resize", () => { drawCar(); drawYmd(); drawStiff(); drawSusp(); drawViewer(); drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
 }
 
 wire(); wirePicker(); initEngines(); showView("overview");
