@@ -7,7 +7,7 @@ import { rate } from "./correlation.js";
 import { stamp, badge, status } from "./status.js";
 import { info, QUICK, onTime } from "./viewer.js";
 import { corner, pose, angles, links, linkForces, motionRatio, LINKS, LINKS_REAR } from "./suspension.js";
-import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, TYRE, G } from "./carmaps.js";
+import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, ymd, TYRE, G } from "./carmaps.js";
 
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -687,7 +687,7 @@ function drawBadges() {
   drawLibrary();
 }
 
-function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); drawCar(); drawSusp(); drawViewer(); }
+function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); drawCar(); drawYmd(); drawSusp(); drawViewer(); }
 
 // ---------- running the simulation ----------
 function schedule(delay = 300) { clearTimeout(runTimer); runTimer = setTimeout(runNow, delay); }
@@ -1614,6 +1614,7 @@ function showView(v) {
   document.querySelectorAll(".main > [data-view]").forEach((el) => el.classList.toggle("offview", el.dataset.view !== v));
   $("kpis").classList.toggle("offview", v === "sims");
   if (v === "car") setCarTab(carTab);
+  if (v === "handling") drawYmd();
   window.dispatchEvent(new Event("resize"));
 }
 
@@ -1744,6 +1745,91 @@ function drawCar() {
   }
   $("carKpis").innerHTML = kp.map(kpiTile).join("");
   $("carNote").textContent = note;
+}
+// ---------- Handling maps: yaw moment diagram (see carmaps.ymd) ----------
+const ymdS = { v: 15, b: 8, s: 12, hover: null };
+let ymdRes = null;
+function drawYmd() {
+  if (!state.schema || view !== "handling") return;
+  const S = state.setups[state.active], car = S.car, cond = S.cond, C = LCOL();
+  $("ymdWhich").textContent = `Setup ${state.active}`;
+  $("ymdV").value = ymdS.v; $("ymdB").value = ymdS.b; $("ymdS").value = ymdS.s;
+  $("ymdVt").textContent = `${ymdS.v} m/s (${fmt(ymdS.v * 3.6, 0)} km/h)`; $("ymdBt").textContent = `±${ymdS.b}°`; $("ymdSt").textContent = `±${ymdS.s}°`;
+  const sStep = ymdS.s > 14 ? 2 : 1;
+  const r = (ymdRes = ymd(car, cond, ymdS.v, ymdS.b, ymdS.s, 1, sStep));
+  const cv = $("ymd"), { ctx, w, h } = setupCanvas(cv);
+  const L = 70, R = 14, T = 12, B = 34;
+  let xM = 0.2, yM = 100;
+  for (const row of r.grid) for (const p of row) { xM = Math.max(xM, Math.abs(p.ay / G)); yM = Math.max(yM, Math.abs(p.n)); }
+  xM *= 1.05; yM *= 1.05;
+  const X = (g) => L + ((g + xM) / (2 * xM)) * (w - L - R), Y = (n) => T + ((yM - n) / (2 * yM)) * (h - T - B);
+  ctx.font = "10.5px Inter, system-ui, sans-serif"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (const t of niceTicks(-yM, yM, 7)) {
+    ctx.strokeStyle = t === 0 ? "#6a6d6a" : "#262826"; ctx.lineWidth = t === 0 ? 1.5 : 1; ctx.beginPath(); ctx.moveTo(L, Math.round(Y(t)) + 0.5); ctx.lineTo(w - R, Math.round(Y(t)) + 0.5); ctx.stroke();
+    ctx.fillStyle = COL.ink3; ctx.fillText(String(t), L - 6, Y(t));
+  }
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (const t of niceTicks(-xM, xM, 9)) {
+    ctx.strokeStyle = t === 0 ? "#4a4d4a" : "#262826"; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(Math.round(X(t)) + 0.5, T); ctx.lineTo(Math.round(X(t)) + 0.5, h - B); ctx.stroke();
+    ctx.fillStyle = COL.ink3; ctx.fillText(String(t), X(t), h - B + 5);
+  }
+  ctx.fillText("Cornering, g (turning right −, left +)", (L + w - R) / 2, h - 14);
+  ctx.save(); ctx.translate(12, (T + h - B) / 2); ctx.rotate(-Math.PI / 2); ctx.textBaseline = "middle"; ctx.fillText("Yaw moment, N·m (+ turns the nose left)", 0, 0); ctx.restore();
+  ctx.fillStyle = COL.ink3; ctx.textAlign = "left"; ctx.textBaseline = "top";
+  ctx.fillText("↑ nose pulled into a left turn / out of a right turn", L + 6, T + 4);
+  ctx.textBaseline = "bottom"; ctx.fillText("↓ nose pulled into a right turn / out of a left turn", L + 6, h - B - 4);
+  // constant-sideslip lines (thin, orange) then constant-steer lines (blue)
+  ctx.lineJoin = "round";
+  r.betas.forEach((be, j) => {
+    ctx.strokeStyle = C.b; ctx.globalAlpha = be === 0 ? 0.95 : 0.45; ctx.lineWidth = be === 0 ? 1.8 : 1; ctx.beginPath();
+    r.grid.forEach((row, i) => { const p = row[j]; i ? ctx.lineTo(X(p.ay / G), Y(p.n)) : ctx.moveTo(X(p.ay / G), Y(p.n)); }); ctx.stroke();
+  });
+  r.steers.forEach((s, i) => {
+    ctx.strokeStyle = C.a; ctx.globalAlpha = s === 0 ? 1 : 0.7; ctx.lineWidth = s === 0 ? 2.2 : 1.2; ctx.beginPath();
+    r.grid[i].forEach((p, j) => (j ? ctx.lineTo(X(p.ay / G), Y(p.n)) : ctx.moveTo(X(p.ay / G), Y(p.n)))); ctx.stroke();
+  });
+  ctx.globalAlpha = 1;
+  // balanced turns on the zero line, and the best one
+  ctx.fillStyle = C.c; for (const t of r.trim) { ctx.beginPath(); ctx.arc(X(t.ay / G), Y(0), 2.6, 0, 7); ctx.fill(); }
+  if (r.best) {
+    const bx = X(r.best.ay / G), by = Y(0);
+    ctx.strokeStyle = C.c; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(bx, by, 7, 0, 7); ctx.stroke();
+    ctx.fillStyle = COL.ink; ctx.textAlign = "right"; ctx.textBaseline = "bottom"; ctx.font = "600 11.5px Inter, system-ui, sans-serif";
+    ctx.fillText(`most balanced cornering ${fmt(r.best.ay / G, 2)} g`, bx - 10, by - 8);
+  }
+  if (ymdS.hover) { const p = ymdS.hover; ctx.strokeStyle = COL.ink; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(X(p.ay / G), Y(p.n), 5, 0, 7); ctx.stroke(); }
+  cv._map = { X, Y };
+  $("ymdLegend").innerHTML = `<span><i class="sw" style="background:${C.a}"></i>Same steering angle (every ${sStep}°, thick = straight ahead)</span><span><i class="sw" style="background:${C.b}"></i>Same sideslip (every 1°, thick = none)</span><span><i class="sw" style="background:${C.c}"></i>Balanced turns (yaw moment zero)</span>`;
+  // what limits the car at its most balanced turn: whichever axle's tyres are past their peak slip angle
+  let lim = "–", limTip = "";
+  if (r.best) {
+    const f = Math.abs(r.best.af) / r.peak, re = Math.abs(r.best.ar) / r.peak;
+    lim = f >= re ? "front tyres" : "rear tyres";
+    limTip = `At the balanced limit the front tyres are at ${fmt(100 * f, 0)}% and the rear at ${fmt(100 * re, 0)}% of the slip angle that gives peak grip. If the front gives up first the car runs wide at the limit (limit understeer); if the rear gives up first it spins (limit oversteer).`;
+  }
+  const kp = [
+    ["Most cornering in balance", r.best ? fmt(r.best.ay / G, 2) : "–", "g", "The furthest-right point where the yaw moment is zero: the hardest steady turn the car can hold at this speed."],
+    ["Most cornering at any balance", fmt(r.ayMax / G, 2), "g", "The furthest-right point on the whole diagram. If it is well beyond the balanced figure, the car has grip it cannot use without a yaw moment from elsewhere (for example torque vectoring)."],
+    ["What gives up first", lim, "", limTip],
+    ["Straight-line stability", `${fmt(r.stab, 0)}`, "N·m/deg", "Yaw moment for each degree of sideslip, driving straight, before the car has started to rotate. Positive means the car swings back in line by itself (stable); negative means it keeps turning (unstable)."],
+    ["Steering response", fmt(r.ctrl, 0), "N·m/deg", "Yaw moment from each degree of front steer, driving straight, before the car has started to rotate. Bigger means the car turns in more eagerly."],
+  ];
+  $("ymdKpis").innerHTML = kp.map(kpiTile).join("");
+  $("ymdNote").textContent = `Assumptions: steady turn at a constant ${ymdS.v} m/s (yaw rate = cornering acceleration / speed), tyre loads including downforce and load transfer as the lap solver works them out, the same tyre curves as the Car › Tyres tab, track grip from Conditions. Not included: drive or brake force, so no torque vectoring; camber, toe and Ackermann steering; tyre aligning moment; steering compliance. Steering angle is the angle of the front wheels on the road, not of the steering wheel. Hover the diagram to read any point.`;
+}
+function wireYmd() {
+  const card = $("ymdCard"), cv = $("ymd"), tip = $("ymdTip");
+  card.addEventListener("input", (e) => { const k = { ymdV: "v", ymdB: "b", ymdS: "s" }[e.target.id]; if (k) { ymdS[k] = +e.target.value; ymdS.hover = null; drawYmd(); } });
+  cv.addEventListener("mousemove", (e) => {
+    if (!ymdRes || !cv._map) return;
+    const rc = cv.getBoundingClientRect(), mx = e.clientX - rc.left, my = e.clientY - rc.top; let best = null, bd = 400;
+    for (const row of ymdRes.grid) for (const p of row) { const dx = cv._map.X(p.ay / G) - mx, dy = cv._map.Y(p.n) - my, dd = dx * dx + dy * dy; if (dd < bd) { bd = dd; best = p; } }
+    ymdS.hover = best; drawYmd();
+    if (!best) { tip.hidden = true; return; }
+    tip.hidden = false; tip.style.left = `${mx + 14}px`; tip.style.top = `${my + 10}px`;
+    tip.innerHTML = `<b>Steering ${signed(best.steer, 0)}°, sideslip ${signed(best.beta, 0)}°</b><br><span>Cornering</span> ${signed(best.ay / G, 2)} g<br><span>Yaw moment</span> ${signed(best.n, 0)} N·m<br><span>Slip angle front / rear</span> ${signed(best.af, 1)}° / ${signed(best.ar, 1)}°`;
+  });
+  cv.addEventListener("mouseleave", () => { tip.hidden = true; ymdS.hover = null; drawYmd(); });
 }
 function loadColour(f, lo, hi) { return ramp(SEQ, Math.min(1, Math.max(0, (f - lo) / (hi - lo || 1)))); }
 function drawTopView(cv, car, d, fz) {
@@ -2177,7 +2263,8 @@ function wire() {
   $("carTabs").onclick = (e) => { const b = e.target.closest("[data-ct]"); if (b) setCarTab(b.dataset.ct); };
   $("carCard").addEventListener("input", (e) => { const id = e.target.id; if (id === "mvV" || id === "mvAy" || id === "mvAx") { manv[{ mvV: "v", mvAy: "ay", mvAx: "ax" }[id]] = +e.target.value; drawCar(); } });
   $("carCard").addEventListener("click", (e) => { const b = e.target.closest("[data-mv]"); if (b) { [manv.v, manv.ay, manv.ax] = b.dataset.mv.split(",").map(Number); drawCar(); } });
-  $("form").addEventListener("input", () => setTimeout(drawCar));      // after the form has stored the new value
+  $("form").addEventListener("input", () => setTimeout(() => { drawCar(); drawYmd(); }));
+  wireYmd();      // after the form has stored the new value
   $("form").addEventListener("toggle", (e) => { if (view !== "car" || !e.target.open) return; const g = e.target.querySelector("summary").textContent; const t = Object.keys(CAR_TABS).find((k) => CAR_TABS[k].groups[0] === g); if (t && t !== carTab) setCarTab(t, true); }, true);
   wireSusp(); wireViewer();
   $("form").addEventListener("input", () => setTimeout(drawSusp));
@@ -2223,7 +2310,7 @@ function wire() {
   map.addEventListener("mouseleave", () => setCursor(null));
   map.addEventListener("click", (e) => mapPointer(e, true));
   $("ctable").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-n]"); if (tr) selectCorner(+tr.dataset.n); });
-  window.addEventListener("resize", () => { drawCar(); drawSusp(); drawViewer(); drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
+  window.addEventListener("resize", () => { drawCar(); drawYmd(); drawSusp(); drawViewer(); drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
 }
 
 wire(); wirePicker(); initEngines(); showView("overview");

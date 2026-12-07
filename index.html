@@ -33,6 +33,7 @@
     <button id="sideBtn" class="side-btn" aria-controls="side" aria-expanded="true" title="Fold the setup panel away to give the views more room">◀ Hide setup</button>
     <button data-v="overview" class="on">Overview</button>
     <button data-v="car">Car</button>
+    <button data-v="handling">Handling maps</button>
     <button data-v="susp">Suspension forces</button>
     <button data-v="lap">Lap analysis</button>
     <button data-v="viewer">Results viewer</button>
@@ -81,6 +82,20 @@
       <div id="carKpis" class="kpis car-kpis"></div>
       <div id="carBody"></div>
       <p class="hint" id="carNote"></p>
+    </div>
+
+    <div class="card" id="ymdCard" data-view="handling">
+      <div class="card-head"><h2>Yaw moment diagram: <span id="ymdWhich">Setup A</span></h2></div>
+      <p class="sub">Shows every steady turn the car can hold at one speed, and how hard it wants to spin or straighten up in each. <b>Yaw</b> is the car turning about a vertical axis through its centre of gravity; the <b>yaw moment</b> is the twisting push from the tyres that changes it. <b>Sideslip</b> is the angle between where the car's nose points and where it is actually travelling. The simulator tries every pair of steering angle and sideslip, works out each tyre's sideways force, and plots the result: across = cornering g, up = yaw moment. On the zero line the car is <b>balanced</b> (it can hold that turn). In a left turn (right half of the plot), points above the line mean the nose is being pulled into the corner (towards <b>oversteer</b>, the rear sliding out) and points below mean the car is being pushed wide (towards <b>understeer</b>, the front sliding); a right turn is the mirror image. The furthest point right on the zero line is the most cornering the car can hold in balance at this speed.</p>
+      <div class="ymd-ctl">
+        <label>Speed <input type="range" id="ymdV" min="5" max="35" step="1" value="15"><b id="ymdVt"></b></label>
+        <label>Sideslip up to <input type="range" id="ymdB" min="4" max="15" step="1" value="8"><b id="ymdBt"></b></label>
+        <label>Steering up to <input type="range" id="ymdS" min="4" max="25" step="1" value="12"><b id="ymdSt"></b></label>
+      </div>
+      <div id="ymdKpis" class="kpis car-kpis"></div>
+      <div class="ymd-wrap"><canvas id="ymd"></canvas><div id="ymdTip" class="tip" hidden></div></div>
+      <div class="series-legend" id="ymdLegend"></div>
+      <p class="hint" id="ymdNote"></p>
     </div>
 
     <div class="card" id="suspCard" data-view="susp">

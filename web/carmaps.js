@@ -75,3 +75,50 @@ export function powertrain(car, cond, soc = cond.soc_start / 100, battT = cond.b
   const pWheel = Math.min(car.motor_power * 1000, pElec * car.drive_eff / 100);
   return { voc, pBatt, pElec, vTop, fTorque, pWheel, force: (v) => (v >= vTop ? 0 : Math.min(fTorque, pWheel / Math.max(v, 0.5))) };
 }
+
+// ---------- Yaw moment diagram (YMD) ----------
+// For one speed, sweep body sideslip (beta) and front steer (delta). At every pair
+// the car is held in a steady turn: yaw rate r = ay / v, tyre loads from wheelLoads,
+// each tyre's slip angle from where it points and where it travels, and its sideways
+// force from the same Magic Formula curve as the Tyres tab. Cornering g and the
+// yaw moment about the centre of gravity are iterated until they agree.
+// Conventions (SI): ay > 0 turning left; beta > 0 = the car travels to the left of
+// where its nose points; delta > 0 = wheels steered left; yaw moment N > 0 turns the
+// nose left. Assumed: parallel steer (no Ackermann), no camber or toe, no drive or
+// brake force (so no torque vectoring), no aligning moment, rigid steering.
+export function ymd(car, cond, v, betaMax = 10, steerMax = 12, betaStep = 1, steerStep = 1) {
+  const d = derive(car, cond), a = d.cogX, b = d.L - a, grip = cond.track_grip / 100;
+  const lat = magic(TYRE.C_LAT, TYRE.E_LAT, (car.peak_slip_angle * Math.PI) / 180), rad = Math.PI / 180;
+  const point = (betaDeg, steerDeg, noYaw = false) => {
+    const be = betaDeg * rad, de = steerDeg * rad;
+    let ay = 0, out = null;
+    for (let k = 0; k < 40; k++) {
+      const r = noYaw ? 0 : ay / v, fz = wheelLoads(d, v, 0, ay);
+      const af = Math.atan(Math.tan(be) + (a * r) / v) - de, ar = Math.atan(Math.tan(be) - (b * r) / v);
+      const fy = fz.map((f, i) => -muAt(car.mu_y, f, car) * grip * f * lat(i < 2 ? af : ar));
+      const fyf = (fy[0] + fy[1]) * Math.cos(de), fyr = fy[2] + fy[3];
+      const ayNew = (fyf + fyr) / d.m;
+      out = { beta: betaDeg, steer: steerDeg, ay: ayNew, n: a * fyf - b * fyr, af: af / rad, ar: ar / rad };
+      if (Math.abs(ayNew - ay) < 1e-4) break;
+      ay = 0.5 * ay + 0.5 * ayNew;
+    }
+    return out;
+  };
+  const betas = [], steers = [];
+  for (let x = -betaMax; x <= betaMax + 1e-9; x += betaStep) betas.push(+x.toFixed(3));
+  for (let x = -steerMax; x <= steerMax + 1e-9; x += steerStep) steers.push(+x.toFixed(3));
+  const grid = steers.map((s) => betas.map((be) => point(be, s)));   // grid[steer][beta]
+  // Balanced (trimmed) turns: along each constant-steer line, where the yaw moment crosses zero.
+  const trim = [];
+  for (const row of grid) for (let j = 1; j < row.length; j++) {
+    const p = row[j - 1], q = row[j];
+    if ((p.n <= 0 && q.n > 0) || (p.n >= 0 && q.n < 0)) { const f = p.n / (p.n - q.n); trim.push({ ay: p.ay + f * (q.ay - p.ay), steer: p.steer, beta: p.beta + f * (q.beta - p.beta), af: p.af + f * (q.af - p.af), ar: p.ar + f * (q.ar - p.ar) }); }
+  }
+  const best = trim.reduce((m, t) => (t.ay > (m ? m.ay : 0) ? t : m), null);
+  let ayMax = 0; for (const row of grid) for (const p of row) ayMax = Math.max(ayMax, p.ay);
+  const h = 0.5, o = point(0, 0);
+  // Slopes at straight running, before the car has started to rotate (yaw rate held at 0):
+  const stab = (point(h, 0, true).n - point(-h, 0, true).n) / (2 * h);   // N·m per deg of sideslip
+  const ctrl = (point(0, h, true).n - point(0, -h, true).n) / (2 * h);   // N·m per deg of steer
+  return { v, betas, steers, grid, trim, best, ayMax, stab, ctrl, origin: o, peak: car.peak_slip_angle };
+}
