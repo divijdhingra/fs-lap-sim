@@ -6,7 +6,7 @@ import { BACKENDS, CAPS, LOCAL_SERVER, probe, toRunFile, runFileCsv } from "./ba
 import { rate } from "./correlation.js";
 import { stamp, badge, status } from "./status.js";
 import { info, QUICK, onTime } from "./viewer.js";
-import { corner, pose, angles, links, linkForces, motionRatio, LINKS, LINKS_REAR } from "./suspension.js";
+import { corner, pose, angles, links, linkForces, motionRatio, genericLayout, tbre26Layout, POINTS, LINKS, LINKS_REAR } from "./suspension.js";
 import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, ymd, tiltLift, TYRE, G } from "./carmaps.js";
 
 const $ = (id) => document.getElementById(id);
@@ -1987,12 +1987,47 @@ function drawSideView(cv, car, d, fz) {
 // link over the whole lap.
 const CORNER_NAMES = ["FL", "FR", "RL", "RR"];
 const su = { corner: 0, bump: [0, 0, 0, 0], rack: 0, roll: 0, at: null, src: "lap", custom: [0, 1500, 1000], yaw: -0.9, pitch: 0.42, zoom: 1, key: "", geo: null, lapF: null };
+// Hardpoint layout: generic (follows the setup), the TBRe26 car, or the user's edited copy (kept in this browser).
+const HP_KEY = "fslap.hardpoints.v1";
+su.layout = "generic"; su.mine = null;
+try { const h = JSON.parse(localStorage.getItem(HP_KEY)); if (h && h.front && h.rear) { su.mine = h; su.layout = "custom"; } } catch { /* none saved */ }
+function suLayout(car) { return su.layout === "tbre26" ? tbre26Layout() : su.layout === "custom" && su.mine ? su.mine : genericLayout(car); }
 function suGeometry(car) {
-  const key = JSON.stringify([car.track_f, car.track_r, car.tyre_radius, car.camber_f, car.camber_r]);
-  if (su.key !== key) { su.key = key; su.geo = { front: suCorner("front", car), rear: suCorner("rear", car) }; su.lapF = null; }
+  const lay = suLayout(car), key = JSON.stringify(lay);
+  if (su.key !== key) { su.key = key; su.geo = { front: corner("front", car, lay), rear: corner("rear", car, lay) }; su.lapF = null; }
   return su.geo;
 }
-const suCorner = (axle, car) => corner(axle, car);
+function drawHardpoints(car) {
+  const lay = suLayout(car), axle = su.corner < 2 ? "front" : "rear", L = lay[axle];
+  $("hpLayout").value = su.layout; $("hpAxle").textContent = axle; $("hpReset").hidden = su.layout !== "custom";
+  const base = su.mine && su.mine.from ? (su.mine.from === "tbre26" ? tbre26Layout() : genericLayout(car))[axle] : null;
+  const cell = (k, i) => { const v = L.pts[k][i], moved = base && Math.abs(base.pts[k][i] - v) > 1e-6;
+    return `<td><input type="number" step="1" data-hp="${k}" data-i="${i}" value="${+v.toFixed(1)}" class="${moved ? "changed" : ""}"${moved ? ` title="was ${+base.pts[k][i].toFixed(1)}"` : ""}></td>`; };
+  const html = `<table class="otable hp-table"><tr><th>Point</th><th>x, mm (forward)</th><th>y, mm (left)</th><th>z, mm (up)</th></tr>` +
+    POINTS.map(([k, label]) => `<tr><td>${label}</td>${[0, 1, 2].map((i) => cell(k, i)).join("")}</tr>`).join("") +
+    `<tr class="hp-fixed"><td>Wheel: half track / tyre radius / static camber</td><td colspan="3">${fmt(L.halfT, 0)} mm / ${fmt(L.R, 1)} mm / ${fmt(L.camber, 2)}°${su.layout === "generic" ? " (from the setup)" : ""}</td></tr></table>`;
+  if (!$("hpTable").contains(document.activeElement)) $("hpTable").innerHTML = html;
+}
+function wireHardpoints() {
+  const save = () => { try { localStorage.setItem(HP_KEY, JSON.stringify(su.mine)); } catch { /* storage full */ } };
+  $("hpLayout").addEventListener("change", (e) => {
+    const v = e.target.value, car = state.setups.A.car;
+    if (v === "custom" && !su.mine) { su.mine = { ...JSON.parse(JSON.stringify(suLayout(car))), name: "custom", from: su.layout }; save(); }
+    su.layout = v; drawSusp();
+  });
+  $("hpTable").addEventListener("change", (e) => {
+    const t = e.target; if (!t.dataset.hp) return; const v = parseFloat(t.value); if (isNaN(v)) return;
+    const car = state.setups.A.car, axle = su.corner < 2 ? "front" : "rear";
+    if (su.layout !== "custom") su.mine = { ...JSON.parse(JSON.stringify(suLayout(car))), name: "custom", from: su.layout };
+    su.layout = "custom"; su.mine[axle].pts[t.dataset.hp][+t.dataset.i] = v; save(); t.blur(); drawSusp();
+  });
+  $("hpReset").addEventListener("click", () => { const from = (su.mine && su.mine.from) || "generic"; su.mine = null; try { localStorage.removeItem(HP_KEY); } catch { /* ignore */ } su.layout = from; drawSusp(); });
+  $("hpCsv").addEventListener("click", () => {
+    const lay = suLayout(state.setups.A.car), rows = [["axle", "point", "x_mm_forward", "y_mm_left", "z_mm_up"]];
+    for (const axle of ["front", "rear"]) for (const [k, label] of POINTS) rows.push([axle, label, ...lay[axle].pts[k].map((x) => +x.toFixed(3))]);
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([rows.map((r) => r.join(",")).join("\n")], { type: "text/csv" })); a.download = `hardpoints-${su.layout}.csv`; a.click();
+  });
+}
 // Tyre force on each corner at lap point i: [Fx, Fy, Fz] in car axes (N), FL FR RL RR.
 // Lateral force: axle share by static weight split, shared between the two tyres by load.
 // Drive or brake force: total from the car's acceleration plus drag and rolling resistance;
@@ -2010,7 +2045,7 @@ function tyreForces(res, setup, i) {
 // A right-hand corner is the left one mirrored: y and the sideways force change sign.
 const mirrorF = (F, k) => (k % 2 ? [F[0], -F[1], F[2]] : F);
 function suPose(k, car) {
-  const g = suGeometry(car), c = k < 2 ? g.front : g.rear, half = (k < 2 ? car.track_f : car.track_r) * 500;
+  const g = suGeometry(car), c = k < 2 ? g.front : g.rear, half = c.halfT;
   const rollBump = half * Math.tan((su.roll * Math.PI) / 180) * (k % 2 ? 1 : -1);          // body rolls right: right side compresses
   c.pose = { rv: [0, 0, 0], t: [0, 0, 0] };
   const p = pose(c, su.bump[k] + rollBump, k < 2 ? (k % 2 ? -su.rack : su.rack) : 0), a = angles(c, p);
@@ -2065,6 +2100,7 @@ function drawSusp() {
     `<h3>Link forces: ${CORNER_NAMES[k]}, N</h3><table>` + names.map((nm, j) => `<tr><td>${nm}</td><td class="${N.f && N.f[j] >= 0 ? "t" : "c"}">${N.f ? signed(N.f[j], 0) : "–"}</td></tr>`).join("") +
     row("Tyre force Fx / Fy / Fz", N.F.map((x) => fmt(x, 0)).join(" / ")) + `</table>`;
   drawSu3d(poses, now, car);
+  drawHardpoints(car);
   // kinematic curves of the active corner against wheel travel (body-relative camber; rack as set)
   const rk = k < 2 ? (k % 2 ? -su.rack : su.rack) : 0, kin = { cam: [], toe: [], rc: [], mr: [] };
   P.c.pose = { rv: [0, 0, 0], t: [0, 0, 0] };
@@ -2090,7 +2126,7 @@ function drawSusp() {
     $("suWorst").innerHTML = `<h3 class="lsub">Worst case over the lap, every corner (kN, at distance m). Click a cell to go there.</h3><table class="otable su-worst"><tr><th>Link</th>${CORNER_NAMES.map((c) => `<th>${c} most tension</th><th>${c} most compression</th>`).join("")}</tr>` +
       LINKS.map((nm, j) => `<tr><td>${j === 5 ? "Tie rod / toe link" : nm}</td>${all.map((arr) => [1, -1].map((sg) => { const [v, at] = worst(arr, j, sg); return Math.abs(v) < 1 ? `<td class="none">never</td>` : `<td data-at="${at}" class="${sg > 0 ? "t" : "c"}" style="cursor:pointer">${fmt(v / 1000, 2)} <small>@ ${fmt(at * ds, 0)}</small></td>`; }).join("")).join("")}</tr>`).join("") + `</table>`;
   } else { host.innerHTML = ""; $("suWorst").innerHTML = su.src === "lap" ? `<p class="hint">Waiting for the lap to be simulated.</p>` : ""; }
-  $("suNote").textContent = "Assumptions: generic Formula Student hardpoints (not any team's car) scaled to the track width and tyre radius set on the page; static camber from Setup A; six two-force links with the pushrod acting on the upright near the lower ball joint (the rocker, spring and anti-roll bar beyond the pushrod are not modelled); no tyre aligning moment or rolling resistance moment. Along the lap, forces use the static geometry (wheel travel during the lap is not applied), the axle's sideways force split by the static weight distribution (torque vectoring ignored) and each axle's force shared between its tyres by load. Motion ratio here is wheel travel per unit of pushrod length change.";
+  $("suNote").textContent = (su.layout === "tbre26" ? "Layout: TBRe26 hardpoints from TBReSim (private team data; keep out of anything public). Its own half track, tyre radius and −0.5° static camber are used here, not the setup's. The real front pushrod sits on the lower wishbone and the rear on the upper wishbone; here both act on the upright at the same point, which slightly changes motion ratios and link forces. " : su.layout === "custom" ? "Layout: your edited points. " : "") + "Assumptions: unless TBRe26 is chosen, generic Formula Student hardpoints (not any team's car) scaled to the track width and tyre radius set on the page with static camber from Setup A; six two-force links with the pushrod acting on the upright near the lower ball joint (the rocker, spring and anti-roll bar beyond the pushrod are not modelled); no tyre aligning moment or rolling resistance moment. Along the lap, forces use the static geometry (wheel travel during the lap is not applied), the axle's sideways force split by the static weight distribution (torque vectoring ignored) and each axle's force shared between its tyres by load. Motion ratio here is wheel travel per unit of pushrod length change.";
 }
 function drawSu3d(poses, now, car) {
   const cv = $("su3d"), { ctx, w, h } = setupCanvas(cv), cy = Math.cos(su.yaw), sy = Math.sin(su.yaw), cp = Math.cos(su.pitch), sp = Math.sin(su.pitch);
@@ -2352,7 +2388,7 @@ function wire() {
   $("carCard").addEventListener("input", (e) => { const id = e.target.id; if (id === "mvV" || id === "mvAy" || id === "mvAx") { manv[{ mvV: "v", mvAy: "ay", mvAx: "ax" }[id]] = +e.target.value; drawCar(); } });
   $("carCard").addEventListener("click", (e) => { const b = e.target.closest("[data-mv]"); if (b) { [manv.v, manv.ay, manv.ax] = b.dataset.mv.split(",").map(Number); drawCar(); } });
   $("form").addEventListener("input", () => setTimeout(() => { drawCar(); drawYmd(); drawStiff(); }));
-  wireYmd(); wireStiff();      // after the form has stored the new value
+  wireYmd(); wireStiff(); wireHardpoints();      // after the form has stored the new value
   $("form").addEventListener("toggle", (e) => { if (view !== "car" || !e.target.open) return; const g = e.target.querySelector("summary").textContent; const t = Object.keys(CAR_TABS).find((k) => CAR_TABS[k].groups[0] === g); if (t && t !== carTab) setCarTab(t, true); }, true);
   wireSusp(); wireViewer();
   $("form").addEventListener("input", () => setTimeout(drawSusp));

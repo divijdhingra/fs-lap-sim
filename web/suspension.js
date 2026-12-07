@@ -57,17 +57,56 @@ export function solve(A, b) {           // Gaussian elimination with partial piv
   return x;
 }
 
-// Build one left-hand corner at its static position from the car's figures (SI in, mm out).
-export function corner(axle, car) {
-  const g = GENERIC[axle], halfT = (axle === "front" ? car.track_f : car.track_r) * 500, R = car.tyre_radius * 1000;
-  const cam = ((axle === "front" ? car.camber_f : car.camber_r) * Math.PI) / 180;      // negative = top leans in
-  const wc = [0, halfT, R], cp0 = [0, halfT, 0];
-  // outboard points: relative to the wheel centre, then leaned by the static camber about the contact patch
-  // (negative camber moves a left wheel's top towards -y, the car's centre line)
-  const lean = (p) => { const d = sub(p, cp0), c = Math.cos(-cam), s = Math.sin(-cam); return add(cp0, [d[0], d[1] * c - d[2] * s, d[1] * s + d[2] * c]); };
-  const ob = (q) => lean([q[0], halfT - q[1], q[2]]);
-  const up = { ubj: ob(g.ubj), lbj: ob(g.lbj), tro: ob(g.tro), pro: ob(g.pro), wc: lean(wc), axis: unit(sub(lean([0, halfT + 100, R]), lean(wc))) };
-  const ch = { uwbF: g.uwbF, uwbR: g.uwbR, lwbF: g.lwbF, lwbR: g.lwbR, tri: g.tri, pri: g.pri };
+// ---- hardpoint layouts ----
+// A layout holds, for each axle, the ten points of the LEFT corner in car axes (mm):
+// x forward from that axle's line, y to the left from the car's centre line, z up from
+// the ground, plus the half track, tyre radius and static camber they were drawn with.
+export const POINTS = [
+  ["ubj", "Upper ball joint (upright)"], ["lbj", "Lower ball joint (upright)"], ["tro", "Steering / toe link, outer end"], ["pro", "Pushrod, outer end"],
+  ["uwbF", "Upper wishbone, front chassis mount"], ["uwbR", "Upper wishbone, rear chassis mount"], ["lwbF", "Lower wishbone, front chassis mount"],
+  ["lwbR", "Lower wishbone, rear chassis mount"], ["tri", "Steering / toe link, inner end"], ["pri", "Pushrod, inner end (rocker)"]];
+const leanAbout = (cp0, cam) => (p) => { const d = sub(p, cp0), c = Math.cos(-cam), s = Math.sin(-cam); return add(cp0, [d[0], d[1] * c - d[2] * s, d[1] * s + d[2] * c]); };
+
+// The generic layout follows the track width, tyre radius and static camber set on the page.
+export function genericLayout(car) {
+  const out = { name: "generic" };
+  for (const axle of ["front", "rear"]) {
+    const g = GENERIC[axle], halfT = (axle === "front" ? car.track_f : car.track_r) * 500, R = car.tyre_radius * 1000;
+    const camber = axle === "front" ? car.camber_f : car.camber_r, lean = leanAbout([0, halfT, 0], (camber * Math.PI) / 180);
+    const ob = (q) => lean([q[0], halfT - q[1], q[2]]);
+    out[axle] = { halfT, R, camber, pts: { ubj: ob(g.ubj), lbj: ob(g.lbj), tro: ob(g.tro), pro: ob(g.pro), uwbF: g.uwbF, uwbR: g.uwbR, lwbF: g.lwbF, lwbR: g.lwbR, tri: g.tri, pri: g.pri } };
+  }
+  return out;
+}
+
+// TBRe26 (TBReSim Cars/Geometries/TBRe26Full.mat, left side, as in its Geometry Set Up tab).
+// PRIVATE TEAM DATA: keep out of anything made public.
+// TBReSim axes: x rearward from a datum, y negative to the left, z up with the ground at the
+// contact patch (-231 mm). Front: rocker, pushrod on the lower wishbone, tie-rod inner end at the
+// rack end (rack centre x 493.1, z -41, rack half-width 200). Rear: roll-heave, pushrod on the
+// upper wishbone, inner end on the roll-heave rocker. Static camber -0.5 deg both axles.
+const TBRE26 = {
+  r: 203.2,
+  front: { CP: [654.103, -600, -231], ubj: [654.103, -520.624, 55.392], lbj: [644.48, -554.896, -117.994], tro: [574.947, -544.567, -14.495], pro: [644.48, -517.12, -85.979],
+    uwbF: [524.103, -252, 23.977], uwbR: [754.103, -252, -0.302], lwbF: [504.103, -167.293, -123], lwbR: [774.103, -167.293, -123], tri: [493.1, -200, -41], pri: [644.48, -356.69, 49.093], camber: -0.5 },
+  rear: { CP: [2184.103, -600, -231], ubj: [2194.042, -522.593, 54], lbj: [2160.234, -540.197, -111], tro: [2246.603, -582.2, -73], pro: [2194.042, -484.87, 75.661],
+    uwbF: [2029.103, -237, 6.061], uwbR: [2314.103, -237, 7.668], lwbF: [2024.103, -229.275, -108.276], lwbR: [2304.103, -226.743, -122.632], tri: [2338.813, -231.856, -93.636], pri: [2194.042, -184.94, 248.336], camber: -0.5 },
+};
+export function tbre26Layout() {
+  const out = { name: "tbre26" };
+  for (const axle of ["front", "rear"]) {
+    const t = TBRE26[axle], cp = t.CP, conv = (q) => [+(cp[0] - q[0]).toFixed(3), +(-q[1]).toFixed(3), +(q[2] - cp[2]).toFixed(3)];
+    out[axle] = { halfT: -cp[1], R: TBRE26.r, camber: t.camber, pts: Object.fromEntries(POINTS.map(([k]) => [k, conv(t[k])])) };
+  }
+  return out;
+}
+
+// Build one left-hand corner at its static position from a layout (default: the generic one).
+export function corner(axle, car, layout = genericLayout(car)) {
+  const L = layout[axle], { halfT, R, pts } = L, lean = leanAbout([0, halfT, 0], (L.camber * Math.PI) / 180);
+  const wc = lean([0, halfT, R]);
+  const up = { ubj: pts.ubj, lbj: pts.lbj, tro: pts.tro, pro: pts.pro, wc, axis: unit(sub(lean([0, halfT + 100, R]), wc)) };
+  const ch = { uwbF: pts.uwbF, uwbR: pts.uwbR, lwbF: pts.lwbF, lwbR: pts.lwbR, tri: pts.tri, pri: pts.pri };
   return { axle, R, halfT, up, ch, pose: { rv: [0, 0, 0], t: [0, 0, 0] } };
 }
 

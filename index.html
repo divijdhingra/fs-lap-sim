@@ -119,6 +119,11 @@
         <div class="su-stage"><canvas id="su3d"></canvas><div class="su-hud" id="suHud"></div></div>
         <div class="su-side" id="suSide"></div>
       </div>
+      <div class="hp-head"><h3 class="lsub">Hardpoints</h3>
+        <label>Layout <select id="hpLayout"><option value="generic">Generic FS layout (follows the track width, tyre size and camber in the setup)</option><option value="tbre26">TBRe26 team car (private team data)</option><option value="custom">My edited points</option></select></label>
+        <button class="ghost" id="hpReset">Undo my edits</button><button class="ghost" id="hpCsv">Download points (CSV)</button></div>
+      <p class="sub">The points that fix each suspension link, for the <b id="hpAxle">front</b> left corner (the right is its mirror image; pick FR/RL/RR above to switch axle). Axes in millimetres: <b>x</b> forward from the axle line, <b>y</b> to the left from the car's centre line, <b>z</b> up from the ground. Type a new value and the 3D view, geometry figures, kinematic curves and link forces all update. Editing any point switches the layout to "My edited points", kept in this browser.</p>
+      <div id="hpTable"></div>
       <h3 class="lsub">Kinematic curves</h3><div class="su-kin" id="suKin"></div>
       <div class="su-load" id="suLoad"></div>
       <div id="suCharts"></div>
