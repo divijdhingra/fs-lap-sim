@@ -29,10 +29,20 @@
   </div>
   <nav id="tracks" class="track-panel" aria-label="Tracks" hidden></nav>
   <div id="status" class="status" role="status">Loading physics engine…</div>
+  <nav class="views" id="views" aria-label="Views">
+    <button id="sideBtn" class="side-btn" aria-controls="side" aria-expanded="true" title="Fold the setup panel away to give the views more room">◀ Hide setup</button>
+    <button data-v="overview" class="on">Overview</button>
+    <button data-v="car">Car</button>
+    <button data-v="susp">Suspension forces</button>
+    <button data-v="lap">Lap analysis</button>
+    <button data-v="viewer">Results viewer</button>
+    <button data-v="studies">Studies and points</button>
+    <button data-v="sims">Simulators</button>
+  </nav>
 </header>
 
 <main class="layout">
-  <aside class="side" aria-label="Car setup">
+  <aside class="side" id="side" aria-label="Car setup">
     <div class="setup-head">
       <div class="seg" role="tablist" aria-label="Setup">
         <button id="tabA" class="on" role="tab"><i class="sw a"></i>Setup A</button>
@@ -60,16 +70,75 @@
 
   <section class="main">
     <div id="kpis" class="kpis"></div>
+
+    <div class="card" id="carCard" data-view="car">
+      <div class="card-head"><h2>Car: <span id="carWhich">Setup A</span></h2>
+        <div class="seg subtabs" id="carTabs" role="tablist" aria-label="Car subsystem">
+          <button data-ct="chassis" class="on">Chassis</button><button data-ct="tyres">Tyres</button><button data-ct="aero">Aerodynamics</button><button data-ct="power">Powertrain</button><button data-ct="battery">Battery</button><button data-ct="susp">Suspension</button>
+        </div>
+      </div>
+      <p class="sub" id="carIntro"></p>
+      <div id="carKpis" class="kpis car-kpis"></div>
+      <div id="carBody"></div>
+      <p class="hint" id="carNote"></p>
+    </div>
+
+    <div class="card" id="suspCard" data-view="susp">
+      <div class="card-head"><h2>Suspension forces and kinematics: <span id="suWhich">Setup A</span></h2>
+        <div class="seg subtabs" id="suCorner" role="tablist" aria-label="Active corner"><button data-c="0" class="on">FL</button><button data-c="1">FR</button><button data-c="2">RL</button><button data-c="3">RR</button></div></div>
+      <p class="sub">Each corner is a double wishbone with a pushrod, drawn in 3D. Move the wheels with the sliders to see camber, toe and the roll centre change, steer with the rack, and roll the body. Every link is coloured by the force it carries at the chosen point on the lap: <span style="color:#3987E5">blue pulls (tension)</span>, <span style="color:#e8704a">orange pushes (compression)</span>, thicker is more. Drag the view to turn it, scroll to zoom.</p>
+      <div class="su-grid">
+        <div class="su-ctl" id="suCtl"></div>
+        <div class="su-stage"><canvas id="su3d"></canvas><div class="su-hud" id="suHud"></div></div>
+        <div class="su-side" id="suSide"></div>
+      </div>
+      <h3 class="lsub">Kinematic curves</h3><div class="su-kin" id="suKin"></div>
+      <div class="su-load" id="suLoad"></div>
+      <div id="suCharts"></div>
+      <div id="suWorst"></div>
+      <p class="hint" id="suNote"></p>
+    </div>
+
+    <div class="card" id="viewerCard" data-view="viewer">
+      <div class="card-head"><h2>Results viewer</h2><div class="seg subtabs" id="vwX"><button data-x="dist" class="on">Distance</button><button data-x="time">Time</button></div></div>
+      <p class="sub">Every stored run, from any simulator, read through the same run file. Pick a run and, if you like, a second one to compare (dashed). Choose channels from the list or a quick set; channels with the same unit share a plot, and all plots share the x axis. Hover to read every trace at one point.</p>
+      <div class="vw-grid">
+        <div class="vw-ctl">
+          <label>Run <select id="vwRun"></select></label>
+          <label>Compare with <select id="vwCmp"></select></label>
+          <h3>Quick sets</h3><div class="vw-quick" id="vwQuick"></div>
+          <h3>Channels</h3><label>Group <select id="vwGroup"></select></label>
+          <div class="vw-list" id="vwList"></div>
+        </div>
+        <div><p class="vw-sum" id="vwSum"></p><p class="hint" id="vwEmpty" hidden>Pick at least one channel.</p><div id="vwPlots"></div></div>
+      </div>
+    </div>
+
+    <div class="card" id="overviewCard" data-view="overview">
+      <div class="card-head"><h2>Overview: <span id="ovWhich">Setup A</span></h2><span class="sub" id="ovNote"></span></div>
+      <div class="ov-grid">
+        <div>
+          <div class="card-head"><h3 class="lsub">Baseline results <small id="blCount"></small></h3><button id="blRunAll" class="primary">Run all</button></div>
+          <p class="sub">The four dynamic events, run on Setup A and kept in this browser. Change a figure and the rows it affects go out of date until they are run again.</p>
+          <div id="blTable"></div>
+        </div>
+        <div>
+          <h3 class="lsub">Configuration check</h3>
+          <p class="sub">Checks the setup in the side panel against the Formula Student rules and some engineering sanity limits. Click a row to jump to the figure.</p>
+          <div id="cfgTable"></div>
+        </div>
+      </div>
+    </div>
     <div id="notice" class="notice" hidden></div>
 
-    <div class="card" id="engineCard">
+    <div class="card" id="engineCard" data-view="sims">
       <div class="card-head"><h2>Simulator</h2><button id="runFileBtn" class="ghost">Download this run (run file, CSV)</button></div>
       <p class="sub">The page talks to every simulator the same way, so it can run on this Python engine now, the team's MATLAB lap sim next, and the team's Simulink model later, without changing the page. Pick one to see what it can work out. The team simulators run on a team PC through a small local server (private repo); when it is running on this PC they show as connected.</p>
       <div id="engines" class="engines" role="radiogroup" aria-label="Simulator"></div>
       <div id="engineCaps"></div>
     </div>
 
-    <div class="card" id="localCard" hidden>
+    <div class="card" id="localCard" data-view="sims" hidden>
       <div class="card-head"><h2 id="localTitle">Run on this PC</h2><span id="localState" class="local-state"></span></div>
       <p class="sub" id="localIntro"></p>
       <div class="local-form">
@@ -88,7 +157,7 @@
       <div id="lLibrary"></div>
     </div>
 
-    <div class="grid2">
+    <div class="grid2" data-view="lap">
       <div class="card">
         <div class="card-head">
           <h2>Track map</h2>
@@ -119,12 +188,12 @@
       </div>
     </div>
 
-    <div class="card">
+    <div class="card" data-view="lap">
       <div class="card-head"><h2>Along the lap</h2><div id="chartLegend" class="series-legend"></div></div>
       <div id="charts"></div>
     </div>
 
-    <div class="card" id="rideCard">
+    <div class="card" id="rideCard" data-view="lap">
       <div class="card-head"><h2>Suspension and dampers</h2></div>
       <p class="sub">The lap is replayed through a model of the car body on its springs and dampers, stepping through time. While the body is still moving, each tyre carries more or less load than it would once settled. Those differences are fed back into the grip calculation and the lap is solved again, four times over, so spring and damper changes now move the lap time. Road bumps are handled separately: a two-mass model of each corner (body on the suspension, wheel on the tyre) works out how much the tyre loads flutter on a surface of the chosen roughness, and that flutter costs grip. Changes smaller than about 0.03 s are within the method's rounding. Hover a tile for what it means.</p>
       <div id="rideKpis" class="kpis"></div>
@@ -137,7 +206,7 @@
       </div>
     </div>
 
-    <div class="card" id="tyreCard">
+    <div class="card" id="tyreCard" data-view="lap">
       <div class="card-head"><h2>Tyres</h2></div>
       <p class="sub">A tyre only makes cornering force when it points slightly away from the direction it is travelling. That angle is the slip angle. Force builds with slip angle, peaks, then falls away, a shape described by the Pacejka "Magic Formula". The simulator uses that curve to work out the slip angle each axle needs at every point on the lap, and from that the steering angle. If the front tyres need more slip angle than the rear the car understeers and the driver adds steering; if the rear needs more, it oversteers. A tyre at a slip angle also drags the car back slightly (cornering drag), which now costs lap time and energy. The same curve shape gives the wheel slip needed to drive and brake.</p>
       <p class="sub">All that sliding turns into heat. Each axle's tyres are heated by the energy lost to slip and rolling, and cooled by the air, faster at speed. Grip is best at the tyre's best temperature and falls away either side, so cold tyres at the start of a run and overheated tyres late in a run are both slower. Wear follows the same sliding energy, so the axle that works harder wears faster, and wears faster still when too hot. Hover a tile for what it means.</p>
@@ -145,14 +214,14 @@
       <div id="tyreCharts"></div>
     </div>
 
-    <div class="card" id="heatCard">
+    <div class="card" id="heatCard" data-view="lap">
       <div class="card-head"><h2>Battery and motor heat</h2></div>
       <p class="sub">Current flowing through the battery's internal resistance heats the pack, and the power that does not reach the wheels heats the motor and inverter. Both shed heat to the air at the cooling rates you set. When the pack passes 50 °C the controller cuts the current it may draw, reaching zero at the 60 °C rules limit; when the motor passes 100 °C its torque is cut. This cut-back (derating) is what makes a car slow down late in endurance on a hot day. Hover a tile for what it means.</p>
       <div id="heatKpis" class="kpis"></div>
       <div id="heatCharts"></div>
     </div>
 
-    <div class="card" id="ggvCard">
+    <div class="card" id="ggvCard" data-view="lap">
       <div class="card-head"><h2>Grip envelope (g-g-v diagram)</h2><div id="ggvLegend" class="series-legend"></div></div>
       <p class="sub">Each outline is the limit of what the car can do at one speed: cornering g across, acceleration (up) and braking (down). Straight-line braking is the bottom point, straight-line acceleration the top, and the widest points are flat-out cornering. In between, the tyres share their grip between turning and slowing or speeding up, which is why the outline is rounded. The outlines grow wider and deeper with speed because downforce adds grip, and flatter on top because the motor runs out of power. The dots are every step of the simulated lap, coloured by speed. A fast lap puts its dots on the outline; dots well inside it are grip the car, or the driver, is not using.</p>
       <div class="ggv-wrap">
@@ -162,7 +231,7 @@
       <p class="hint">Built from the same grip, motor and brake limits the lap solver uses, for the car as it starts the run (battery charge, tyre and motor temperatures from Conditions) with settled tyre loads. Dots can sit slightly outside an outline because the lap also includes body movement on the springs, bumps, and tyres that warm up and wear.</p>
     </div>
 
-    <div class="card" id="sweepCard">
+    <div class="card" id="sweepCard" data-view="studies">
       <div class="card-head"><h2>Sensitivity sweep</h2>
         <div class="sweep-ctl">
           <label>Change <select id="swParam"></select></label>
@@ -173,29 +242,33 @@
         </div>
       </div>
       <p class="sub">Pick one figure, and the simulator reruns this event with that figure stepped across a range while everything else in the active setup stays the same. The curve shows how much lap time, and energy, each unit of that figure is worth: the trade-off a designer needs when deciding whether, say, 5 kg saved is worth more than a little extra downforce. A steep curve means the figure matters; a flat one means it does not, on this track.</p>
+      <div class="rstat" id="stSweep"></div>
       <div id="swOut"><div class="empty">Choose a figure and press Run sweep.</div></div>
     </div>
 
-    <div class="card">
+    <div class="card" data-view="studies">
       <div class="card-head"><h2>Setup optimiser</h2><button id="optRun" class="primary">Find a faster setup for this event</button></div>
       <p class="sub">Starts from Setup A and tries different gear ratios, front and rear spring rates, and front and rear damper rates, one at a time, keeping any change that gains more than 0.03 s on the selected event. It takes about half a minute, longer for endurance. The answer is for this event only: gearing that suits the 75 m sprint will not suit endurance.</p>
+      <div class="rstat" id="stOpt"></div>
       <div id="optOut"></div>
     </div>
 
-    <div class="card">
+    <div class="card" data-view="studies">
       <div class="card-head"><h2>Formula Student points</h2><button id="ptsRun" class="primary">Calculate points</button></div>
       <p class="sub">Runs skidpad, acceleration, autocross and endurance with the current setup and scores them the way the competition does: most of each event's points depend on how close you are to the fastest car, and a few are for finishing. Type in the fastest times from a real results sheet; the figures shown first are placeholders. If the car would run its battery flat before 22 km, endurance is run at the highest power limit (to 1 kW) that still finishes, as teams do; the limit used is shown under the time. Efficiency (75 points) and the static events are not included.</p>
+      <div class="rstat" id="stPoints"></div>
       <div id="ptsOut"></div>
     </div>
 
-    <div class="card" id="costCard">
+    <div class="card" id="costCard" data-view="studies">
       <div class="card-head"><h2>Points for the money</h2><div class="sweep-ctl"><label>Rank by <select id="rankBy"><option value="money">points per £1,000</option><option value="hours">points per 10 build hours</option></select></label><button id="costRun" class="primary">Rank these upgrades</button></div></div>
       <p class="sub">For each upgrade, runs all four dynamic events with and without it on Setup A, works out the points gained, and divides by what it costs: <b>points per £1,000</b>. That ranks upgrades on value, not just lap time. Each upgrade has two costs, money and build time, and you can rank by either. Weight is not treated as a cost: put a mass change in the upgrade and the simulator works out what it is worth. Every upgrade, change and cost below is a made-up example; edit them, add your own, and they are kept in this browser. Changing a cost re-ranks straight away; changing what an upgrade does needs a new run. A change only gains points if the simulator models its effect, so treat a near-zero result for something like dampers as a limit of the model, not proof the part is useless. Uses the fastest-car times typed in the points card above.</p>
       <div id="upgEdit"></div>
+      <div class="rstat" id="stCost"></div>
       <div id="costOut"></div>
     </div>
 
-    <div class="card" id="valCard" hidden>
+    <div class="card" id="valCard" data-view="lap" hidden>
       <div class="card-head"><h2>Validation against logged data</h2><div id="valLegend" class="series-legend"></div></div>
       <p class="sub" id="valIntro"></p>
       <div id="valKpis" class="kpis"></div>
@@ -204,59 +277,23 @@
       <p class="hint">Error figures compare Setup A with the fastest logged lap. Change Setup A and they update, so you can see which inputs bring the simulation closer to the real car.</p>
     </div>
 
-    <div class="card" id="corrCard" hidden>
+    <div class="card" id="corrCard" data-view="lap" hidden>
       <div class="card-head"><h2>Correlation rating</h2><span id="corrOverall"></span></div>
       <p class="sub">Grades how closely each simulated trace follows the logged one, using the ISO/TS 18571 method: a score R from 0 to 1 built from four checks. <b>Corridor</b> (40%): does the sim stay inside a band around the logged trace, full marks within 5% of the logged peak, none beyond 50%? <b>Phase</b> (20%): is it early or late along the lap? <b>Magnitude</b> (20%): are the sizes right once that shift is removed? <b>Slope</b> (20%): does it rise and fall the same way? The run's grade is its lowest channel grade, so one bad channel is never hidden.</p>
       <div id="corrOut"></div>
       <p class="hint">Grades: excellent above 0.94, good 0.80 to 0.94, okay 0.58 to 0.80, poor 0.58 or below. These are the cut-offs widely quoted for the 2014 edition of ISO/TS 18571; check them against the current edition before relying on them. Simplification: magnitude and slope are compared after removing one overall shift, not with the standard's time warping. Battery temperature, current and tyre channels are not rated because the log does not have them.</p>
     </div>
 
-    <div class="card" id="lapsCard" hidden>
+    <div class="card" id="lapsCard" data-view="lap" hidden>
       <div class="card-head"><h2>Endurance, lap by lap</h2></div>
       <div id="lapCharts"></div>
     </div>
 
-    <div class="card" id="tableCard">
+    <div class="card" id="tableCard" data-view="lap">
       <div class="card-head"><h2>All corners</h2></div>
       <div class="table-wrap"><table id="ctable"></table></div>
     </div>
 
-    <details class="card about">
-      <summary><h2>How the simulator works, and what it assumes</h2></summary>
-      <div class="about-body">
-        <p><b>Method.</b> This is a <i>quasi-steady-state</i> simulation. The track is cut into short steps (0.25 to 2 m). At each step the car is assumed to be in balance for its current speed. The solver first finds the highest speed the car could hold through each bend, then drives forward accelerating as hard as tyres and motor allow, then works backward from each corner to find where braking must begin. The result is the theoretical fastest lap for a perfect driver.</p>
-        <p><b>What is modelled.</b> Tyre grip that falls as tyre load rises (load sensitivity); weight shifting between tyres under braking, acceleration and cornering (load transfer), split front to rear by roll stiffness from the springs and anti-roll bars; body roll, pitch and heave on springs and dampers; downforce and drag growing with speed squared; combined cornering and braking or accelerating grip (friction ellipse); a motor with a torque limit, a power limit and a top speed that falls with battery voltage; a battery with voltage that drops as it empties, internal resistance and a current limit; the 80 kW rules power limit; fixed brake bias; regenerative braking on the driven axle; tyre wear and track grip as grip scalings; air density from temperature.</p>
-        <p><b>Assumptions and limits.</b></p>
-        <ul>
-          <li>The driver follows a fixed driving line. Three settings give the share of tyre grip the driver uses in corners, under braking and when putting power down, each the same everywhere on the lap; at 100% the driver is perfect. With lift and coast, the driver comes off the throttle a set distance before every braking point and rolls with no drive and no brakes until the normal braking line is reached, never dropping below the speed of the corner ahead. The full distance is used before braking zones that lose 3 m/s or more, and proportionally less before lighter ones. Mistakes, reaction time, steering corrections and lap to lap variation are not modelled.</li>
-          <li>Springs and dampers affect lap time through tyre load only: the lap is solved, replayed through time on its springs and dampers, and solved again with the tyre loads that replay gives, four times, with the load differences lightly smoothed over about 1 m of track. Lap time differences under about 0.03 s are within this method's rounding. Load transfer passes through the springs and dampers except for the share carried by the suspension arms (set by the roll centre heights, anti-dive and anti-squat), which arrives at once.</li>
-          <li>Road bumps use a quarter-car model for each corner (sprung mass, suspension spring and damper, unsprung mass, tyre spring) and the ISO 8608 road roughness scale, giving the typical tyre load flutter at each speed. Grip lost is an assumed share of that flutter (0.3 by default); this figure is a placeholder until tyre test data is available. Roughness is the same everywhere, each corner is treated on its own, and the tyre is assumed never to leave the ground.</li>
-          <li>In that replay the dampers are linear (same rate in bump and rebound), the body replay itself runs on a smooth road with rigid tyres (bumps are added through the separate model above), kerbs are not modelled, driver inputs build with a 0.08 s lag, and roll and pitch inertia use assumed radii of gyration of 0.30 m and 0.60 m.</li>
-          <li>Suspension geometry is described by its results, not by the positions of the suspension arms: you enter roll centre heights, anti-dive, anti-squat, static camber and the camber recovered in roll, and these stay fixed as the suspension moves. The share of cornering force acting at roll centre height reaches the tyres at once through the arms; the rest rolls the body, which rolls as one mass about the line joining the two roll centres. Jacking (the arms lifting the body in a corner) is ignored. Anti-dive and anti-squat change body pitch and how quickly load moves, not the settled tyre loads.</li>
-          <li>Camber: cornering grip is best with the tyre leaning 1.5° into the corner and falls with the square of the distance from that (0.6% per degree squared); braking and traction grip are best upright (0.4% per degree squared). These are assumed placeholders until tyre test data is fitted. Camber change with suspension travel in braking and squat, and toe, are not modelled.</li>
-          <li>Tyre force follows the Pacejka Magic Formula shape, with the peak set by the grip coefficient and a straight-line load sensitivity. The shape factors are fixed at typical values for a racing slick (cornering C 1.5, E −0.5; drive and brake C 1.6, E −0.3) and the stiffness comes from the slip at peak grip that you enter. These are placeholders until real tyre test data is fitted. The slip at peak does not change with load. The driver never goes past the peak. Combined cornering and braking uses the friction ellipse for the force limit and the separate curves for the slip. Left and right tyres on an axle share one slip angle.</li>
-          <li>Tyre temperature: the two tyres on an axle are one lump with a single temperature (no difference between tread surface and carcass, or inside and outside tyre). Half of the sliding and rolling losses heat the tyre; the rest goes into the road. Cooling grows in a straight line with speed. Thermal mass is 4000 J/K per axle. Grip falls with the square of the distance from the best temperature, 10% at 40 °C away, and never by more than 40%. These figures are assumed placeholders, chosen so the default car settles at about 63 °C front and 83 °C rear in endurance; they are not fitted to tyre test data. Track surface temperature is not modelled.</li>
-          <li>Within one lap, tyre grip is fixed: a single lap uses the lap's average tyre temperature, and in endurance each lap uses the temperature at the end of the lap before.</li>
-          <li>Tyre wear is a straight-line grip loss up to 12% at fully worn. Wear builds in proportion to the energy lost to sliding on each axle, scaled so that an axle losing 105 kJ per km (about the default car's average on the FS UK layout) wears at the rate you enter, plus 2% more for each °C above the best temperature. Wear only builds up in endurance.</li>
-          <li>All-wheel drive assumes torque is shared between axles in proportion to available grip.</li>
-          <li>Left to right torque split: "limited slip" is ideal, each driven wheel getting exactly what its tyre can use, with no resistance to turning. "Open" limits an axle to twice what its weaker tyre can take. "Torque vectoring" is the ideal split plus a turning moment, up to the limit you set, that moves cornering work from the axle nearer its grip limit to the other until both are equally loaded. The tyre grip used up by the left to right force difference is ignored, and the moment is available at all speeds. Torque vectoring acts on drive torque only, not on the brakes.</li>
-          <li>Traction control is modelled by its result: with it on, at least 97% of the available traction is used whatever the driver setting. Its reaction time and any wheelspin before it acts are not modelled.</li>
-          <li>Battery and motor heat: the pack is one lump at one temperature, with a heat capacity worked out from its energy (180 W·h per kg of cells, 900 J per kg per °C). The motor, inverter and coolant are one lump of 10 kJ per °C, heated by 70% of the drivetrain losses. Cooling is proportional to the temperature above the air and does not change with car speed. The current limit falls in a straight line from full at 50 °C to zero at 60 °C; motor torque from full at 100 °C to 30% at 120 °C. These are assumed placeholders, not figures for a specific pack or motor. Battery resistance does not change with temperature.</li>
-          <li>Regen assumes the brake balance stays at the set bias, with regen replacing part of the friction braking on the driven axle. No regen below 5 km/h, as in the rules.</li>
-          <li>Within one lap the battery limits are fixed at their start-of-lap values; charge, battery and motor cut-back, tyre temperature and tyre wear are updated lap by lap.</li>
-          <li>The setup optimiser changes one input at a time (a coordinate search), so it can miss gains that need two inputs changed together. It ignores changes worth less than 0.03 s.</li>
-          <li>Points use the structure of the Formula Student Rules 2024 dynamic scoring (skidpad and acceleration 50 points each, autocross 100, endurance 250; slowest scoring time 1.25, 1.5, 1.25 and 1.333 times the fastest; 5% of the points for finishing, 10% in endurance). Check the current rulebook before relying on the exact figures. The autocross here uses the FS UK endurance layout.</li>
-          <li>The track is flat. Hills and banking are ignored.</li>
-          <li>The grip envelope is drawn for the car in its starting state with settled tyre loads, and treats left and right turns as mirror images. A sensitivity sweep changes one figure at a time, so it does not show how two figures interact (for example, more downforce usually wants stiffer springs).</li>
-          <li>Cone layouts (the real competition layouts and any you draw) give a lane, not a line. The driven line is found from the shape of the lane: the least-bent line that keeps the centre of the car 0.85 m from the cones (half a 1.4 m wide car plus 0.15 m), with a small penalty on extra distance. After smoothing, the closest the car's centre comes to a cone on the real layouts is 0.67 m, where the traced lane is under 3 m wide. It is the same every lap and does not change with the car. On the FSG 2018 layout it is about 5 s a lap quicker (20.1 s against 25.2 s) than driving down the middle of the lane.</li>
-          <li>The real competition cone layouts are the driverless-class courses (150 to 340 m a lap), because those are the only ones with published cone positions. Two come from a map shipped with a team's simulator; four were traced from competition video by their author, who estimated the overall scale.</li>
-          <li>For a layout you draw, the lane is the same width all the way round, and cones sit about every 4 m either side. Layouts are saved in your browser only.</li>
-          <li>Endurance ignores the driver change stop, which is not timed.</li>
-        </ul>
-        <p><b>Tracks.</b> <span id="sources"></span></p>
-        <p><b>Checks against known numbers.</b> With the default car the simulator gives about 4.1 s for the 75 m acceleration and 5.1 s on skidpad. Competitive electric Formula Student cars run roughly 3.3 to 4.5 s and 4.7 to 5.3 s. A wingless car with constant grip matches the textbook skidpad formula to within 0.06 s. Fed back into lap time, body movement costs the default car about 0.4 s on the FS UK lap; halving or doubling the damper rates changes that by only a few hundredths, while a badly underdamped car loses about a further 0.1 s. The spring and damper replay settles at exactly the steady model's tyre loads and roll angle, and its overshoot after a sudden input matches the textbook formula for a spring, mass and damper to within 2%. The bump model matches a step-by-step simulation of the same two masses over a sine-wave road to within 3%, and gives the expected best damper setting at a damping ratio of about 0.4. Against a logged FS UK endurance stint (see the validation panel on the FS UK Endurance tab) the default car with a perfect driver is about 19% quicker than the logged laps. With the preset fitted to that log, the lap time is within 0.4%, energy per lap within 2% and peak braking within 0.03 g. All three were fitted (through driver grip shares and drivetrain efficiency), so they are not evidence on their own. What was not fitted: the speed trace agrees to 3.6 km/h RMS with a correlation of 0.97. The fit has one known weakness: the simulated driver's peak cornering is 1.04 g against 1.17 g logged, because the real driver reaches the limit in a few corners only, while the simulated driver uses the same share of grip in every corner.</p>
-      </div>
-    </details>
     <footer class="foot">Physics in Python, running in your browser through Pyodide. GP racing lines: TUM racetrack database (LGPL-3.0). Competition cone layouts: AMZ Racing FSSIM and the layout-merchant collection (both MIT).</footer>
   </section>
 </main>

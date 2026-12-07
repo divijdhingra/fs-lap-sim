@@ -4,6 +4,10 @@
 import { readLayouts, writeLayouts, layoutId, geometry, openBuilder, CONE } from "./builder.js";
 import { BACKENDS, CAPS, LOCAL_SERVER, probe, toRunFile, runFileCsv } from "./backends.js";
 import { rate } from "./correlation.js";
+import { stamp, badge, status } from "./status.js";
+import { info, QUICK, onTime } from "./viewer.js";
+import { corner, pose, angles, links, linkForces, motionRatio, LINKS, LINKS_REAR } from "./suspension.js";
+import { derive, wheelLoads, muAt, magic, powertrain, cellOcv, tempGrip, battDerate, motorDerate, TYRE, G } from "./carmaps.js";
 
 const $ = (id) => document.getElementById(id);
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -238,8 +242,9 @@ function drawLineChart(cv, o) {
   for (const s of o.series) {
     ctx.strokeStyle = s.colour; ctx.beginPath();
     let pen = false;
+    if (s.dash) ctx.setLineDash(s.dash);
     s.data.forEach((v, i) => { if (isNaN(v)) { pen = false; return; } pen ? ctx.lineTo(X(i), Y(v)) : ctx.moveTo(X(i), Y(v)); pen = true; });
-    ctx.stroke();
+    ctx.stroke(); ctx.setLineDash([]);
     if (o.dots) { ctx.fillStyle = s.colour; s.data.forEach((v, i) => { ctx.beginPath(); ctx.arc(X(i), Y(v), 2.5, 0, 7); ctx.fill(); }); }
   }
   if (o.cursor != null && o.cursor < n) {
@@ -627,8 +632,8 @@ async function runSweep() {
   $("swRun").disabled = true; let done = 0;
   $("swOut").innerHTML = `<div class="empty">Running ${steps} simulations… 0 of ${steps}</div>`;
   const runs = await Promise.all(vals.map((v) => { const c = clone(setup); c[scope][key] = v; return ask(track, c).then((r) => { $("swOut").firstChild.textContent = `Running ${steps} simulations… ${++done} of ${steps}`; return r; }); }));
-  sweepData = { p, vals, runs, which, track: state.tracks[track].name, cur: +setup[scope][key], laps: runs[0].laps };
-  $("swRun").disabled = false; drawSweep();
+  sweepData = { p, vals, runs, which, track: state.tracks[track].name, cur: +setup[scope][key], laps: runs[0].laps, trackId: track, scope, key, st: stamp(sweepDeps(which, track, scope, key)) };
+  $("swRun").disabled = false; drawSweep(); drawBadges();
 }
 function drawSweep() {
   const d = sweepData; if (!d) return;
@@ -651,7 +656,38 @@ function drawSweep() {
   for (const [id, data] of [["swT", time], ["swE", energy]]) drawLineChart($(id), { n, dots: true, xlabels: true, dx: 1, xfmt: (t) => String(vals[t]), series: [{ data, colour }] });
 }
 
-function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); }
+// ---------- current or out of date (see status.js) ----------
+// What each stored result was worked out from, written as "label, unit" -> value.
+function setupDeps(setup, tag = "") {
+  const out = {}, u = (p) => (p.unit && p.unit !== "-" ? `, ${p.unit}` : "");
+  for (const g of state.schema.groups.car) for (const p of g.params) out[`${tag}${p.label}${u(p)}`] = setup.car[p.key];
+  for (const p of state.schema.groups.cond.params) out[`${tag}${p.label}${u(p)}`] = setup.cond[p.key];
+  return out;
+}
+const trackDeps = (id) => ({ Track: state.tracks[id] ? state.tracks[id].name : id, Distance: lapsFor(id).laps ? `${lapsFor(id).laps} laps` : "one lap" });
+const sweepDeps = (which, track, scope, key) => ({ ...trackDeps(track), "Swept figure": `${scope}.${key}`, ...setupDeps(state.setups[which], `Setup ${which}: `) });
+const optDeps = (track, setup) => ({ ...trackDeps(track), ...setupDeps(setup, "Setup A: ") });
+const pointsDeps = (keys) => Object.assign({}, ...keys.map((k) => setupDeps(state.setups[k], `Setup ${k}: `)));
+const costDeps = () => ({ ...setupDeps(state.setups.A, "Setup A: "), "Upgrade list": JSON.stringify(UPGRADES.map(({ id, ...u }) => u)) });
+// Every badge on the page: where it goes, the stamp, and today's inputs for that result.
+// A sweep or the optimiser is tied to the event it was run on, so moving to another track makes it out of date.
+const BADGES = [
+  ["stSweep", () => sweepData && [sweepData.st, sweepDeps(sweepData.which, state.trackId, sweepData.scope, sweepData.key)]],
+  ["stOpt", () => optSt && [optSt, optDeps(state.trackId, state.setups.A)]],
+  ["stPoints", () => pointsSt && [pointsSt, pointsDeps(Object.keys(pointRuns))]],
+  ["stCost", () => costSt && [costSt, costDeps()]],
+];
+function drawBadges() {
+  if (!state.schema) return;
+  for (const [id, get] of BADGES) {
+    const el = $(id); if (!el) continue;
+    const r = get();
+    el.innerHTML = r ? badge(r[0], r[1], esc) : "";
+  }
+  drawLibrary();
+}
+
+function renderAll() { drawKpis(); drawCorner(); drawTable(); drawMap(); drawCharts(); drawRide(); drawTyres(); drawHeat(); drawGgv(); drawValidation(); drawCorrelation(); drawBadges(); drawBaseline(); drawConfig(); drawCar(); drawSusp(); drawViewer(); }
 
 // ---------- running the simulation ----------
 function schedule(delay = 300) { clearTimeout(runTimer); runTimer = setTimeout(runNow, delay); }
@@ -693,7 +729,7 @@ function onWorker(e) {
     state.order = m.tracks.map((t) => t.id);
     buildPicker(); buildForm(); initSweep(); drawUpgradeEditor();
     $("preset").innerHTML = `<option value="">Choose…</option>` + m.schema.presets.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
-    $("sources").innerHTML = m.tracks.map((t) => `<b>${t.name}:</b> ${t.source}`).join(" ");
+    if ($("sources")) $("sources").innerHTML = m.tracks.map((t) => `<b>${t.name}:</b> ${t.source}`).join(" ");
     runNow();
   } else if (asks[m.id]) {                 // a background run for the optimiser or points calculator
     const f = asks[m.id]; delete asks[m.id];
@@ -721,6 +757,7 @@ const score = (r) => (r.finished ? r.time : r.time + 1e5 * (r.laps - r.laps_done
 
 // ---------- setup optimiser ----------
 const OPT_PARAMS = ["gear_ratio", "wheel_rate_f", "wheel_rate_r", "damper_f", "damper_r"];
+let optSt = null;
 const OPT_MIN_GAIN = 0.03;      // s; smaller differences are within the solver's rounding
 async function optimise() {
   const btn = $("optRun"), out = $("optOut"), track = state.trackId;
@@ -747,6 +784,7 @@ async function optimise() {
     if (top[1] < best - OPT_MIN_GAIN) { setup.car[key] = top[0]; log.push([d, cur, top[0], best - top[1]]); best = top[1]; }
     else log.push([d, cur, cur, 0]);
   }
+  optSt = stamp(optDeps(track, state.setups.A));
   const fin = (x) => (x > 1e5 ? "did not finish" : fmtTime(x) + " s");
   out.innerHTML = `<table class="ctab"><thead><tr><th></th><th>Setup A</th><th>Suggested</th><th>Time gained, s</th></tr></thead><tbody>` +
     log.map(([d, a, b, g]) => `<tr><td>${d.label}, ${d.unit}</td><td>${a}</td><td>${b === a ? "no change" : b}</td><td>${g ? fmt(g, 2) : "–"}</td></tr>`).join("") +
@@ -756,7 +794,7 @@ async function optimise() {
     state.setups.B = { car: setup.car, cond: clone(state.setups.A.cond) };
     state.compare = true; $("compare").checked = true; fillForm(); runNow();
   }
-  btn.disabled = false;
+  btn.disabled = false; drawBadges();
 }
 
 // ---------- Formula Student points ----------
@@ -791,13 +829,14 @@ async function runEvent(ev, setup) {
   }
   return best;
 }
-let pointRuns = null;
+let pointRuns = null, pointsSt = null;
 async function runPoints() {
   const btn = $("ptsRun"); btn.disabled = true; $("ptsOut").innerHTML = `<p class="sub">Running all four events…</p>`;
   const keys = state.compare ? ["A", "B"] : ["A"];
   const res = await Promise.all(keys.flatMap((k) => EVENTS.map((ev) => runEvent(ev, state.setups[k]).then((r) => [k, ev.id, r]))));
   pointRuns = {}; for (const [k, id, r] of res) (pointRuns[k] ||= {})[id] = r;
-  btn.disabled = false; drawPoints();
+  pointsSt = stamp(pointsDeps(keys));
+  btn.disabled = false; drawPoints(); drawBadges();
 }
 function drawPoints() {
   if (!pointRuns) return;
@@ -831,7 +870,8 @@ const RANK_BY = {
   money: { label: "points per £1,000", per: (u) => u.cost / 1000, unit: "£1,000" },
   hours: { label: "points per 10 build hours", per: (u) => u.hours / 10, unit: "10 h" },
 };
-let costRows = null, costStale = false, rankBy = "money";
+let costRows = null, costSt = null, rankBy = "money";
+const costStale = () => !!costRows && status(costSt, costDeps()).state === "stale";
 const totalPoints = (runs) => EVENTS.reduce((s, ev) => s + eventPoints(ev, runs[ev.id].time, ev.best, runs[ev.id].finished), 0);
 const changeText = (dcar) => Object.entries(dcar).map(([k, d]) => { const p = paramDef(k); return p ? `${p.label} ${signed(d, Math.max(0, -Math.floor(Math.log10(p.step))))} ${p.unit}` : k; }).join(", ");
 function applyUpgrade(base, dcar) {
@@ -863,7 +903,7 @@ function editUpgrades(e) {
     else if (t.matches(".dval")) { u.dcar[t.dataset.k] = +t.value || 0; }
     else return;
   }
-  saveUpgrades(); costStale = !!costRows; drawUpgradeEditor(); drawCost();
+  saveUpgrades(); drawUpgradeEditor(); drawCost(); drawBadges();
 }
 async function runCost() {
   const btn = $("costRun"), out = $("costOut");
@@ -874,7 +914,8 @@ async function runCost() {
   const res = await Promise.all(all.flatMap((u, i) => EVENTS.map((ev) => runEvent(ev, u.setup).then((r) => { out.innerHTML = `<p class="sub">Running event simulations: ${++done} of ${total}…</p>`; return [i, ev.id, r]; }))));
   const runs = all.map(() => ({})); for (const [i, id, r] of res) runs[i][id] = r;
   costRows = all.map((u, i) => ({ ...u, runs: runs[i] }));
-  costStale = false; btn.disabled = false; drawCost();
+  costSt = stamp(costDeps());
+  btn.disabled = false; drawCost(); drawBadges();
 }
 function costResults() {
   if (!costRows) return null;
@@ -890,7 +931,7 @@ function costResults() {
 function drawCost() {
   const R = costResults(); if (!R) return;
   const { p0, rows, rb } = R, top = Math.max(1e-9, ...rows.map((r) => r.per));
-  $("costOut").innerHTML = (costStale ? `<p class="warn">The upgrade list has changed since these results were run. Press <b>Rank these upgrades</b> again.</p>` : "") +
+  $("costOut").innerHTML = (costStale() ? `<p class="warn">The upgrade list or Setup A has changed since these results were run. Press <b>Rank these upgrades</b> again.</p>` : "") +
     `<table class="ctab"><thead><tr><th>Upgrade</th><th>Cost, £</th><th>Build, h</th>${EVENTS.map((ev) => `<th>${ev.name}, Δs</th>`).join("")}<th>Δ points</th><th>${rb.label[0].toUpperCase() + rb.label.slice(1)}</th></tr></thead><tbody>` +
     rows.map(({ u, c, dp, dt, per }) => `<tr><td>${esc(u.name)}<br><span class="delta">${esc(changeText(u.dcar))}</span></td><td>${u.cost}</td><td>${u.hours}</td>${dt.map((d, k) => { const q = c.runs[EVENTS[k].id]; return `<td>${q.finished ? signed(d, 2) : "did not finish"}${q.capKw ? `<br><span class="delta">at ${q.capKw} kW</span>` : ""}</td>`; }).join("")}<td>${signed(dp, 1)}</td><td><b>${fmt(per, 2)}</b><span class="vbar" style="width:${per > 0 ? Math.round(90 * per / top) : 0}px"></span></td></tr>`).join("") +
     `</tbody></table><p class="hint">Setup A scores ${fmt(p0, 1)} of 450 dynamic points with the fastest-car times above. Negative Δs means faster. Efficiency (75 points) is not counted yet.</p>` +
@@ -952,7 +993,7 @@ function drawPackage() {
   const money = +$("budMoney").value, hours = +$("budHours").value, pk = bestPackage(R, money, hours);
   const key = pk.items.map((r) => r.u.id).join(",");
   if (!pk.items.length) { el.innerHTML = `<p class="hint">No upgrade fits inside £${money} and ${hours} h while gaining points.</p>`; return; }
-  const sim = pkgRun && pkgRun.key === key && !costStale ? pkgRun : null;
+  const sim = pkgRun && pkgRun.key === key && !costStale() ? pkgRun : null;
   const capped = sim ? EVENTS.filter((ev) => sim.runs[ev.id].finished && sim.runs[ev.id].time < ev.best).map((ev) => ev.name.toLowerCase()).join(" and ") : "";
   el.innerHTML = `<table class="ctab"><thead><tr><th>Best package within £${money.toLocaleString("en-GB")} and ${hours} h</th><th>Cost, £</th><th>Build, h</th><th>Δ points</th></tr></thead><tbody>` +
     pk.items.map((r) => `<tr><td>${esc(r.u.name)}</td><td>${r.u.cost}</td><td>${r.u.hours}</td><td>${signed(r.dp, 1)}</td></tr>`).join("") +
@@ -1024,7 +1065,8 @@ function showTrack() {
   }
   $("tracks").querySelectorAll("button[data-id]").forEach((b) => b.classList.toggle("on", b.dataset.id === state.trackId));
 }
-function togglePanel(open) { $("tracks").hidden = !open; $("trackBtn").setAttribute("aria-expanded", open ? "true" : "false"); }
+function togglePanel(open) { $("tracks").hidden = !open; document.body.classList.toggle("picking", open);      // the picker gets the screen to itself
+  $("trackBtn").setAttribute("aria-expanded", open ? "true" : "false"); }
 // Ask one engine to turn a drawn layout into a track, then hand the finished track to the other.
 function ensureTrack(l) {
   const id = layoutId(l);
@@ -1206,10 +1248,10 @@ async function localTracks() {
     const d = await localGet("/matlab/describe");
     // the lap a run will use: the newest "fastest lap" solve for each track (runs arrive newest first)
     const pick = new Map();
-    for (const r of d.stored_runs || []) if (!pick.has(r.track) && r.objective === "fastest") pick.set(r.track, r.lap_time_s);
-    local.tracks = [...pick].map(([id, t]) => ({ id, t })).sort((a, b) => a.id.localeCompare(b.id));
-    local.car = d.car || ""; local.matlab = d.matlab || {};
-  } catch { local.tracks = []; }
+    for (const r of d.stored_runs || []) if (!pick.has(r.track) && r.objective === "fastest") pick.set(r.track, r);
+    local.tracks = [...pick].map(([id, r]) => ({ id, t: r.lap_time_s, created: r.created || "" })).sort((a, b) => a.id.localeCompare(b.id));
+    local.car = d.car || ""; local.matlab = d.matlab || {}; local.described = true;
+  } catch { local.tracks = []; local.described = false; }
 }
 function loadRuns() {
   try { const s = JSON.parse(localStorage.getItem(RUNS_KEY) || "{}"); local.runs = s.runs || []; local.ref = s.ref || null; } catch { local.runs = []; }
@@ -1222,6 +1264,14 @@ function saveRuns() {
   }
 }
 const runById = (id) => local.runs.find((r) => r.id === id);
+// A team-sim run is out of date when the team sim now holds a different solve of that
+// track (re-run after a car change), or a different car is active. The inputs typed on
+// the run card are not part of it: a run with another battery size is a different run, not an old one.
+function localDeps(track) {
+  if (!local.described) return null;
+  const t = local.tracks.find((q) => q.id === track);
+  return { "Team car": local.car || "unknown", [`Team sim's stored lap for ${track}`]: t ? `${t.t.toFixed(3)} s, solved ${t.created || "date unknown"}` : "none" };
+}
 const shownRun = () => runById(local.view);
 const isChain = (rf) => rf && "rSoC" in rf.channels;
 function runLabel(r) {
@@ -1278,10 +1328,11 @@ async function pollJob(job) {
     if (j.state === "queued" || j.state === "running") { drawJobs(); setTimeout(() => pollJob(job), 400); return; }
     if (j.state === "done") {
       const run = { id: job.id, backend: job.backend, backendName: job.backendName, created: new Date().toISOString(), rf: j.result };
+      const deps = localDeps(job.req.track); if (deps) run.st = stamp(deps);
       local.runs.unshift(run); local.runs = local.runs.slice(0, RUNS_MAX);
       if (!local.ref || !runById(local.ref)) local.ref = run.id;
       local.view = run.id; local.cursor = null; local.corner = null;
-      saveRuns(); drawLocal();
+      saveRuns(); drawLocal(); drawViewer();
     }
     drawJobs();
   } catch (err) { job.state = "failed"; job.error = `Lost contact with the local server: ${err.message}`; drawJobs(); }
@@ -1531,9 +1582,9 @@ function drawLibrary() {
   const el = $("lLibrary"); if (!el) return;
   if (!local.runs.length) { el.innerHTML = ""; return; }
   const ref = runById(local.ref), shown = shownRun();
-  let html = `<h3 class="lsub">Results library <small>(saved in this browser, newest first, up to ${RUNS_MAX})</small></h3><table class="local-table lib"><tr><th>Show</th><th>Reference</th><th>Overlay</th><th>Run</th><th>Lap time, s</th><th>Energy, kWh</th><th>When</th><th></th></tr>` +
+  let html = `<h3 class="lsub">Results library <small>(saved in this browser, newest first, up to ${RUNS_MAX})</small></h3><table class="local-table lib"><tr><th>Show</th><th>Reference</th><th>Overlay</th><th>Run</th><th>Lap time, s</th><th>Energy, kWh</th><th>Status</th><th></th></tr>` +
     local.runs.map((r) => { const sc = r.rf.scalars, lt = sc.tbresim_lap_time_s ?? sc.lap_time_s, en = typeof sc.energy_kwh === "number" ? sc.energy_kwh : sc.energy_kwh && sc.energy_kwh.net;
-      return `<tr class="${r.id === local.view ? "lsel" : ""}"><td><input type="radio" name="lview" data-view="${r.id}"${r.id === local.view ? " checked" : ""}></td><td><input type="radio" name="lref" data-ref="${r.id}"${r.id === local.ref ? " checked" : ""}></td><td><input type="checkbox" data-ov="${r.id}"${local.overlay.has(r.id) ? " checked" : ""}${r.id === local.view ? " disabled" : ""}></td><td>${esc(runLabel(r))}</td><td>${fmt(lt, 2)}</td><td>${fmt(en, 3)}</td><td>${new Date(r.created).toLocaleString()}</td><td><button class="ghost" data-del="${r.id}">Delete</button></td></tr>`; }).join("") + `</table>`;
+      return `<tr class="${r.id === local.view ? "lsel" : ""}"><td><input type="radio" name="lview" data-view="${r.id}"${r.id === local.view ? " checked" : ""}></td><td><input type="radio" name="lref" data-ref="${r.id}"${r.id === local.ref ? " checked" : ""}></td><td><input type="checkbox" data-ov="${r.id}"${local.overlay.has(r.id) ? " checked" : ""}${r.id === local.view ? " disabled" : ""}></td><td>${esc(runLabel(r))}</td><td>${fmt(lt, 2)}</td><td>${fmt(en, 3)}</td><td class="rstat">${r.st ? badge(r.st, localDeps(r.rf.header.track), esc) : badge({ at: r.created, deps: {} }, null, esc)}</td><td><button class="ghost" data-del="${r.id}">Delete</button></td></tr>`; }).join("") + `</table>`;
   if (ref && shown && ref.id !== shown.id) {
     const a = flatInputs(ref.rf), b = flatInputs(shown.rf), keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
     html += `<h3 class="lsub">What is different: reference vs shown run</h3>` + (keys.length ? `<table class="local-table diff"><tr><th>Setting</th><th>Reference</th><th>Shown</th></tr>${keys.map((k) => `<tr><td>${esc(k)}</td><td>${esc(a[k] ?? "–")}</td><td>${esc(b[k] ?? "–")}</td></tr>`).join("")}</table>` : `<p class="hint">Same settings.</p>`);
@@ -1553,6 +1604,554 @@ function drawLibrary() {
     saveRuns(); drawLocal();
   };
 }
+// ---------- views: Overview, Lap analysis, Studies, Simulators ----------
+// One page with several workspaces, like the tabs of a desktop tool. Cards carry
+// data-view; switching hides the others and redraws canvases at their new size.
+let view = "overview";
+function showView(v) {
+  view = v;
+  document.querySelectorAll("#views [data-v]").forEach((b) => b.classList.toggle("on", b.dataset.v === v));
+  document.querySelectorAll(".main > [data-view]").forEach((el) => el.classList.toggle("offview", el.dataset.view !== v));
+  $("kpis").classList.toggle("offview", v === "sims");
+  if (v === "car") setCarTab(carTab);
+  window.dispatchEvent(new Event("resize"));
+}
+
+// ---------- Car view: live plots beside the inputs (see carmaps.js) ----------
+// Each subsystem tab opens the matching group of inputs in the side panel, and its
+// plots redraw on every keystroke, before the lap has been simulated again.
+const CAR_TABS = {
+  chassis: { groups: ["Mass and geometry", "Brakes"], intro: "Where the weight sits and how it moves between the tyres. Drag the sliders to put the car in a corner, under braking or under power at any speed and watch each tyre's load change. Load transfer is the shift of weight between tyres caused by the car's centre of gravity sitting above the ground: braking pushes load onto the front tyres, cornering onto the outside ones." },
+  tyres: { groups: ["Tyres"], intro: "The tyre force curves the lap solver uses. Slip angle is the angle between where a tyre points and where it travels; slip ratio is how much faster or slower it turns than the road. Force builds with slip, peaks, then falls (Pacejka Magic Formula). Load sensitivity means a tyre's grip coefficient falls as it is loaded harder." },
+  aero: { groups: ["Aerodynamics", "Conditions"], intro: "Downforce and drag both grow with the square of speed. Downforce adds tyre load (more grip) without adding mass; drag costs top speed and energy. Air density comes from the air temperature under Conditions." },
+  power: { groups: ["Motor and drivetrain", "Conditions"], intro: "The push the motor can put through the tyres at each speed. At low speed the motor's torque is the limit, then the power limit, then the motor's top speed. The tyres' traction is drawn as well: where it sits below the motor line, the driver cannot use the full torque." },
+  battery: { groups: ["Battery", "Conditions"], intro: "Pack voltage falls as the battery empties, and the most power it can deliver falls with it, because the current is capped. When the pack or motor gets hot, the controller cuts current or torque back, as drawn on the right." },
+  susp: { groups: ["Suspension"], intro: "Springs set how fast the body bounces (ride frequency) and how far it rolls; dampers set how quickly the bounce dies away (damping ratio). The split of roll stiffness between front and rear decides which axle takes more of the cornering load transfer, which tunes understeer and oversteer." },
+};
+const manv = { v: 50, ay: 1.2, ax: 0 };     // km/h, g, g
+let carTab = "chassis";
+function setCarTab(t, fromSide) {
+  carTab = t;
+  document.querySelectorAll("#carTabs [data-ct]").forEach((b) => b.classList.toggle("on", b.dataset.ct === t));
+  if (!fromSide) document.querySelectorAll("#form details").forEach((d) => { d.open = CAR_TABS[t].groups.includes(d.querySelector("summary").textContent); });
+  drawCar();
+}
+const kpiTile = ([l, v, u, tip]) => `<div class="kpi small"${tip ? ` title="${esc(tip)}"` : ""}><div class="l">${l}</div><div class="v">${v}<small>${u}</small></div></div>`;
+function carChart(host, key, title, o) {
+  const el = chartBlock(host, key, title), cv = el.querySelector("canvas");
+  chartKeys(el, o);
+  drawLineChart(cv, { n: o.n, series: o.series, xlabels: true, dx: o.dx, xfmt: o.xfmt, zero: o.zero });
+  el.querySelector("em").textContent = o.read || "";
+}
+function sample(n, x0, x1, f) { return Array.from({ length: n }, (_, i) => f(x0 + ((x1 - x0) * i) / (n - 1))); }
+function drawCar() {
+  if (!state.schema || view !== "car") return;
+  const S = state.setups[state.active], car = S.car, cond = S.cond, d = derive(car, cond), C = LCOL();
+  $("carWhich").textContent = `Setup ${state.active}`;
+  $("carIntro").textContent = CAR_TABS[carTab].intro;
+  const body = $("carBody");
+  if (body.dataset.tab !== carTab) { body.innerHTML = ""; body.dataset.tab = carTab; }
+  let kp = [], note = "";
+  if (carTab === "chassis") {
+    if (!$("cvTop")) body.innerHTML = `<div class="manoeuvre"><span>Car doing:</span>
+      <label>Speed <input type="range" id="mvV" min="0" max="130" step="1"><b id="mvVt"></b></label>
+      <label>Cornering <input type="range" id="mvAy" min="-2.5" max="2.5" step="0.05"><b id="mvAyt"></b></label>
+      <label>Braking / power <input type="range" id="mvAx" min="-2.5" max="1.5" step="0.05"><b id="mvAxt"></b></label>
+      <span class="presets"><button class="ghost" data-mv="0,0,0">Standing</button><button class="ghost" data-mv="50,1.4,0">Corner</button><button class="ghost" data-mv="90,0,-1.8">Hard braking</button><button class="ghost" data-mv="30,0,1.0">Launch</button></span></div>
+      <div class="car-grid"><div><div class="ct"><span>Top view: tyre loads (front to the right)</span></div><canvas class="view" id="cvTop"></canvas></div>
+      <div><div class="ct"><span>Side view: centre of gravity and downforce</span></div><canvas class="view" id="cvSide"></canvas></div></div>`;
+    $("mvV").value = manv.v; $("mvAy").value = manv.ay; $("mvAx").value = manv.ax;
+    $("mvVt").textContent = `${manv.v} km/h`; $("mvAyt").textContent = `${signed(manv.ay, 2)} g`; $("mvAxt").textContent = `${signed(manv.ax, 2)} g`;
+    const fz = wheelLoads(d, manv.v / 3.6, manv.ax * G, manv.ay * G);
+    drawTopView($("cvTop"), car, d, fz); drawSideView($("cvSide"), car, d, fz);
+    const tilt = (Math.atan(0.25 * (car.track_f + car.track_r) / d.h) * 180) / Math.PI;
+    kp = [["Total mass with driver", fmt(d.m, 1), "kg"], ["CoG behind the front axle", fmt(d.cogX * 1000, 0), "mm"],
+      ["Front share of cornering load transfer", fmt(100 * d.lltd, 1), "%", "Lateral load transfer distribution (LLTD): more at the front gives more understeer."],
+      ["Body roll", fmt(d.rollPerG, 2), "deg/g"], ["Tip-over angle (rigid car)", fmt(tilt, 0), "°"],
+      ["Inside tyres lift off at", fmt(Math.min((d.m * G * d.wf / 2) / (d.ltF * G), (d.m * G * (1 - d.wf) / 2) / (d.ltR * G)), 2), "g", "With no downforce: cornering g at which the more loaded-transfer axle's inside tyre reaches zero load."]];
+    note = "Assumptions: steady state (the body has settled on its springs), no road bumps, tyre loads as the lap solver works them out. Turning left is positive cornering g.";
+  } else if (carTab === "tyres") {
+    const lat = magic(TYRE.C_LAT, TYRE.E_LAT, (car.peak_slip_angle * Math.PI) / 180), lon = magic(TYRE.C_LONG, TYRE.E_LONG, car.peak_slip_ratio / 100);
+    const loads = [0.5, 1, 1.5, 2].map((k) => k * car.tyre_ref_load), cols = [C.c, C.a, C.b, C.e];
+    const fy = loads.map((fz, i) => ({ data: sample(61, 0, 15, (a) => muAt(car.mu_y, fz, car) * fz * lat((a * Math.PI) / 180)), colour: cols[i] }));
+    const fx = loads.map((fz, i) => ({ data: sample(61, 0, 30, (s) => muAt(car.mu_x, fz, car) * fz * lon(s / 100)), colour: cols[i] }));
+    const keys = loads.map((l) => `${fmt(l, 0)} N load`);
+    body.innerHTML ||= `<div class="car-grid"><div id="tyA"></div><div id="tyB"></div></div>`;
+    carChart($("tyA"), "fy", "Cornering force against slip angle, N (x: deg)", { n: 61, dx: 0.25, series: fy, keys, xfmt: (t) => String(t) });
+    carChart($("tyA"), "mu", "Peak grip coefficient against tyre load (x: N)", { n: 41, dx: 50, xfmt: (t) => String(t + 200), keys: ["Cornering", "Braking and drive"],
+      series: [{ data: sample(41, 200, 2200, (fz) => muAt(car.mu_y, fz, car)), colour: C.a }, { data: sample(41, 200, 2200, (fz) => muAt(car.mu_x, fz, car)), colour: C.b }] });
+    carChart($("tyB"), "fx", "Drive or brake force against slip ratio, N (x: %)", { n: 61, dx: 0.5, series: fx, keys, xfmt: (t) => String(t) });
+    carChart($("tyB"), "tg", "Share of full grip against tyre temperature, % (x: °C)", { n: 61, dx: 2, xfmt: (t) => String(t), keys: ["Grip available"],
+      series: [{ data: sample(61, 0, 120, (t) => 100 * tempGrip(t, car.tyre_temp_opt)), colour: C.c }] });
+    kp = [["Peak cornering grip at reference load", fmt(car.mu_y, 2), "", ""], ["at twice the load", fmt(muAt(car.mu_y, 2 * car.tyre_ref_load, car), 2), ""],
+      ["Slip angle at peak", fmt(car.peak_slip_angle, 1), "deg"], ["Slip ratio at peak", fmt(car.peak_slip_ratio, 1), "%"], ["Best temperature", fmt(car.tyre_temp_opt, 0), "°C"]];
+    note = "Assumptions: curve shape factors fixed at typical racing-slick values (cornering C 1.5, E −0.5; drive and brake C 1.6, E −0.3); slip at peak does not change with load; camber and wear not drawn. Replace with a fitted tyre model once test data is available.";
+  } else if (carTab === "aero") {
+    const n = 66, sp = (i) => (i * 2) / 3.6;
+    const down = Array.from({ length: n }, (_, i) => d.qcl * sp(i) ** 2), drag = Array.from({ length: n }, (_, i) => d.qcd * sp(i) ** 2);
+    body.innerHTML ||= `<div class="car-grid"><div id="aeA"></div><div id="aeB"></div></div>`;
+    carChart($("aeA"), "df", "Downforce and drag against speed, N (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Downforce, front axle", "Downforce, rear axle", "Drag"],
+      series: [{ data: down.map((x) => x * d.ab), colour: C.a }, { data: down.map((x) => x * (1 - d.ab)), colour: C.b }, { data: drag, colour: C.c }] });
+    carChart($("aeB"), "dp", "Power to push through the air, kW (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Drag power"], series: [{ data: drag.map((f, i) => (f * sp(i)) / 1000), colour: C.c }] });
+    carChart($("aeB"), "dw", "Downforce as a share of the car's weight, % (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Downforce / weight"], series: [{ data: down.map((f) => (100 * f) / (d.m * G)), colour: C.a }] });
+    const vEq = d.qcl > 0 ? Math.sqrt((d.m * G) / d.qcl) * 3.6 : Infinity;
+    kp = [["Downforce at 60 km/h", fmt(d.qcl * (60 / 3.6) ** 2, 0), "N"], ["Drag at 60 km/h", fmt(d.qcd * (60 / 3.6) ** 2, 0), "N"],
+      ["Lift to drag ratio", car.cd_a > 0 ? fmt(car.cl_a / car.cd_a, 2) : "–", ""], ["Downforce equals weight at", isFinite(vEq) ? fmt(vEq, 0) : "never", isFinite(vEq) ? "km/h" : ""], ["Air density", fmt(d.rho, 3), "kg/m³"]];
+    note = "Assumptions: fixed coefficients (no change with ride height, pitch, roll or yaw), fixed aero balance, still air.";
+  } else if (carTab === "power") {
+    const n = 71, sp = (i) => (i * 2) / 3.6, pt = powertrain(car, cond), lo = powertrain(car, cond, 0.2);
+    const driven = car.drive === "AWD" ? [1, 1] : car.drive === "FWD" ? [1, 0] : [0, 1];
+    const grip = (v) => { const fz = wheelLoads(d, v, 0, 0); return [0, 1, 2, 3].reduce((s, k) => s + (driven[k < 2 ? 0 : 1] ? muAt(car.mu_x, fz[k], car) * fz[k] : 0), 0) * cond.track_grip / 100; };
+    const res = (v) => d.qcd * v * v + d.rr;
+    body.innerHTML ||= `<div class="car-grid"><div id="ptA"></div><div id="ptB"></div></div>`;
+    carChart($("ptA"), "fw", "Push at the wheels against speed, N (x: km/h)", { n, dx: 2, xfmt: (t) => String(t),
+      keys: [`Motor, ${cond.soc_start}% charge`, "Motor, 20% charge", "Tyre traction (driven wheels)", "Drag and rolling resistance"],
+      series: [{ data: sample(n, 0, 140, (k) => pt.force(k / 3.6)), colour: C.a }, { data: sample(n, 0, 140, (k) => lo.force(k / 3.6)), colour: C.f }, { data: sample(n, 0, 140, (k) => grip(k / 3.6)), colour: C.c }, { data: sample(n, 0, 140, (k) => res(k / 3.6)), colour: C.b }] });
+    carChart($("ptB"), "pw", "Power against speed, kW (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["At the wheels", "From the battery"],
+      series: [{ data: sample(n, 0, 140, (k) => (pt.force(k / 3.6) * k) / 3.6 / 1000), colour: C.a }, { data: sample(n, 0, 140, (k) => (pt.force(k / 3.6) * k) / 3.6 / 1000 / (car.drive_eff / 100)), colour: C.b }] });
+    carChart($("ptB"), "rpm", "Motor speed against road speed, rpm (x: km/h)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Motor speed"],
+      series: [{ data: sample(n, 0, 140, (k) => Math.min(((k / 3.6) / car.tyre_radius) * car.gear_ratio * 60 / (2 * Math.PI), (car.motor_rpm * pt.voc) / d.vNom)), colour: C.d }] });
+    let vd = 0; for (let v = 0; v < 60; v += 0.05) if (pt.force(v) > res(v)) vd = v;
+    const vCross = pt.fTorque > 0 ? pt.pWheel / pt.fTorque : 0;
+    kp = [["Peak push at the wheels", fmt(pt.fTorque, 0), "N"], ["Power limit takes over at", fmt(vCross * 3.6, 0), "km/h"],
+      ["Motor top speed", fmt(pt.vTop * 3.6, 0), "km/h"], ["Top speed on the flat", fmt(vd * 3.6, 0), "km/h"], ["Standing traction", fmt(grip(0) / (d.m * G), 2), "g"]];
+    note = "Assumptions: traction drawn with the car standing level (no weight shift under acceleration, which adds load to the rear), track grip from Conditions; motor top speed scales with battery voltage; drivetrain efficiency constant.";
+  } else if (carTab === "battery") {
+    const n = 51;
+    body.innerHTML ||= `<div class="car-grid"><div id="baA"></div><div id="baB"></div></div>`;
+    const pw = (soc) => powertrain(car, cond, soc);
+    carChart($("baA"), "ocv", "Pack voltage with no load against charge, V (x: %)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Open-circuit voltage"], series: [{ data: sample(n, 0, 1, (s) => d.ns * cellOcv(s)), colour: C.a }] });
+    carChart($("baA"), "pmax", "Most battery power against charge, kW (x: %)", { n, dx: 2, xfmt: (t) => String(t), keys: ["Current limit with voltage sag", "Power limit used (with rules cap)"],
+      series: [{ data: sample(n, 0, 1, (s) => pw(s).pBatt / 1000), colour: C.c }, { data: sample(n, 0, 1, (s) => pw(s).pElec / 1000), colour: C.a }] });
+    carChart($("baB"), "der", "Limit allowed against temperature, % (x: °C)", { n: 71, dx: 2, xfmt: (t) => String(t), keys: ["Battery current", "Motor torque"],
+      series: [{ data: sample(71, 0, 140, (t) => 100 * battDerate(t)), colour: C.a }, { data: sample(71, 0, 140, (t) => 100 * motorDerate(t)), colour: C.b }] });
+    kp = [["Full / nominal voltage", `${fmt(d.ns * 4.2, 0)} / ${fmt(d.vNom, 0)}`, "V"], ["Capacity", fmt((car.batt_kwh * 1000) / d.vNom, 1), "Ah"],
+      ["Most power at start charge", fmt(powertrain(car, cond).pBatt / 1000, 1), "kW"], ["Heat lost at 80 kW", fmt(((80000 / d.vNom) ** 2 * car.batt_res) / 1000, 2), "kW"], ["Cell mass (180 Wh/kg)", fmt((car.batt_kwh * 1000) / 180, 1), "kg"]];
+    note = "Assumptions: typical NMC cell voltage curve, one internal resistance for the whole pack that does not change with charge or temperature, current limit cut in a straight line from 50 °C to zero at the 60 °C rules limit, motor torque from 100 °C down to 30% at 120 °C.";
+  } else if (carTab === "susp") {
+    body.innerHTML ||= `<div class="car-grid"><div id="suA"></div><div id="suB"></div></div>`;
+    const step = (k, c, ms) => { const out = []; let x = 0, vel = 0, dt = 0.0025; const kt = car.tyre_kv * 1000, kr = (k * kt) / (k + kt); for (let i = 0; i <= 400; i++) { if (i % 4 === 0) out.push(1000 * x); const a = (kr * (0.01 - x) - c * vel) / ms; vel += a * dt; x += vel * dt; } return out; };
+    carChart($("suA"), "step", "Body movement after a 10 mm step in the road, mm (x: s)", { n: 101, dx: 0.01, xfmt: (t) => String(+t.toFixed(2)), keys: ["Front corner", "Rear corner"],
+      series: [{ data: step(car.wheel_rate_f * 1000, car.damper_f, d.msF), colour: C.a }, { data: step(car.wheel_rate_r * 1000, car.damper_r, d.msR), colour: C.b }] });
+    const camOut = (cam, ay) => cam + ay * d.rollPerG * (1 - car.camber_gain);
+    carChart($("suB"), "roll", "Body roll against cornering g, deg (x: g)", { n: 41, dx: 0.05, xfmt: (t) => String(+t.toFixed(2)), keys: ["Body roll"], series: [{ data: sample(41, 0, 2, (g) => g * d.rollPerG), colour: C.c }] });
+    carChart($("suB"), "cam", "Outside tyre camber against cornering g, deg (x: g; negative = top leaning into the corner, about −1.5 is best)", { n: 41, dx: 0.05, xfmt: (t) => String(+t.toFixed(2)), keys: ["Front outside tyre", "Rear outside tyre"], zero: true,
+      series: [{ data: sample(41, 0, 2, (g) => camOut(car.camber_f, g)), colour: C.a }, { data: sample(41, 0, 2, (g) => camOut(car.camber_r, g)), colour: C.b }] });
+    kp = [["Ride frequency front / rear", `${fmt(d.fF, 2)} / ${fmt(d.fR, 2)}`, "Hz", "How many times a second the body bounces on its springs and tyres. Typical FS cars with wings: about 3 to 5 Hz."],
+      ["Damping ratio front / rear", `${fmt(d.zF, 2)} / ${fmt(d.zR, 2)}`, "", "1 = just stops without overshoot. Many race cars run about 0.5 to 0.8."],
+      ["Roll stiffness, front share", fmt(100 * d.rsd, 1), "%"], ["Front share of cornering load transfer", fmt(100 * d.lltd, 1), "%"], ["Body roll", fmt(d.rollPerG, 2), "deg/g"]];
+    note = "Assumptions: each corner is a single mass on a spring and tyre in series with a linear damper (the unsprung mass is not simulated in the step); roll from springs and anti-roll bars about the roll axis; camber change only from roll. Typical ranges are common practice, not rules.";
+  }
+  $("carKpis").innerHTML = kp.map(kpiTile).join("");
+  $("carNote").textContent = note;
+}
+function loadColour(f, lo, hi) { return ramp(SEQ, Math.min(1, Math.max(0, (f - lo) / (hi - lo || 1)))); }
+function drawTopView(cv, car, d, fz) {
+  const { ctx, w, h } = setupCanvas(cv);
+  const span = car.wheelbase + 0.9, wid = Math.max(car.track_f, car.track_r) + 0.9, s = Math.min((w - 40) / span, (h - 40) / wid);
+  const X = (x) => w / 2 + (x - car.wheelbase / 2) * s, Y = (y) => h / 2 - y * s;       // x from the rear axle forward, y to the left
+  const tyres = [[car.wheelbase, car.track_f / 2, "FL"], [car.wheelbase, -car.track_f / 2, "FR"], [0, car.track_r / 2, "RL"], [0, -car.track_r / 2, "RR"]];
+  const max = Math.max(...fz, 1), stat = d.m * G / 4;
+  ctx.strokeStyle = COL.ink3; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(X(0), Y(car.track_r / 2)); ctx.lineTo(X(0), Y(-car.track_r / 2)); ctx.moveTo(X(car.wheelbase), Y(car.track_f / 2)); ctx.lineTo(X(car.wheelbase), Y(-car.track_f / 2));
+  ctx.moveTo(X(0), Y(0)); ctx.lineTo(X(car.wheelbase), Y(0)); ctx.stroke();
+  ctx.font = "600 12px Inter, system-ui, sans-serif"; ctx.textAlign = "center";
+  tyres.forEach(([x, y, n], k) => {
+    const tw = 0.42 * s, th = 0.2 * s, f = fz[k];
+    ctx.fillStyle = loadColour(f, 0, Math.max(max, 2 * stat)); ctx.fillRect(X(x) - tw / 2, Y(y) - th / 2, tw, th);
+    ctx.strokeStyle = COL.line; ctx.strokeRect(X(x) - tw / 2, Y(y) - th / 2, tw, th);
+    const ty = y > 0 ? Y(y) - th / 2 - 22 : Y(y) + th / 2 + 14;
+    ctx.fillStyle = COL.ink; ctx.textBaseline = "middle"; ctx.fillText(`${n}  ${fmt(f / G, 1)} kg`, X(x), ty);
+    ctx.fillStyle = COL.ink3; ctx.font = "11px Inter, system-ui, sans-serif"; ctx.fillText(`${fmt(f, 0)} N`, X(x), ty + 14); ctx.font = "600 12px Inter, system-ui, sans-serif";
+  });
+  // centre of gravity and the direction the car is being pushed
+  const cx = X(car.wheelbase - d.cogX), cy = Y(0);
+  ctx.beginPath(); ctx.arc(cx, cy, 6, 0, 7); ctx.fillStyle = "#e8704a"; ctx.fill();
+  const ax = manv.ax, ay = manv.ay, L = Math.hypot(ax, ay);
+  if (L > 0.02) {
+    const k = 0.25 * s; const ex = cx + ax * k, ey = cy - ay * k;
+    ctx.strokeStyle = "#e8704a"; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(ex, ey); ctx.stroke();
+    const an = Math.atan2(ey - cy, ex - cx); ctx.beginPath(); ctx.moveTo(ex, ey); ctx.lineTo(ex - 9 * Math.cos(an - 0.4), ey - 9 * Math.sin(an - 0.4)); ctx.lineTo(ex - 9 * Math.cos(an + 0.4), ey - 9 * Math.sin(an + 0.4)); ctx.fill();
+    ctx.fillStyle = COL.ink2; ctx.font = "11px Inter, system-ui, sans-serif"; ctx.fillText(`${fmt(L, 2)} g`, ex + 18 * Math.cos(an), ey + 14 * Math.sin(an) + 4);
+  }
+  ctx.fillStyle = COL.ink3; ctx.font = "11px Inter, system-ui, sans-serif";
+  ctx.fillText(`wheelbase ${fmt(car.wheelbase * 1000, 0)} mm`, X(car.wheelbase / 2), Y(0) + 16);
+  ctx.textAlign = "left"; ctx.fillText(`front track ${fmt(car.track_f * 1000, 0)} mm`, X(car.wheelbase) + 0.25 * s, Y(0) - 4);
+  ctx.textAlign = "right"; ctx.fillText(`rear track ${fmt(car.track_r * 1000, 0)} mm`, X(0) - 0.25 * s, Y(0) - 4);
+  ctx.textAlign = "left"; ctx.fillText(`total ${fmt(fz.reduce((a, b) => a + b, 0) / G, 1)} kg-force · front ${fmt((100 * (fz[0] + fz[1])) / fz.reduce((a, b) => a + b, 0), 1)}% · CoG ${fmt(d.cogX * 1000, 0)} mm behind front axle`, 10, h - 10);
+}
+function drawSideView(cv, car, d, fz) {
+  const { ctx, w, h } = setupCanvas(cv);
+  const r = car.tyre_radius, s = Math.min((w - 60) / (car.wheelbase + 2 * r + 0.4), (h - 70) / 0.9);
+  const g = h - 40, X = (x) => w / 2 + (x - car.wheelbase / 2) * s, Y = (z) => g - z * s;
+  ctx.strokeStyle = COL.ink3; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(10, g); ctx.lineTo(w - 10, g); ctx.stroke();
+  for (const [x, f, n] of [[0, fz[2] + fz[3], "rear"], [car.wheelbase, fz[0] + fz[1], "front"]]) {
+    ctx.beginPath(); ctx.arc(X(x), Y(r), r * s, 0, 7); ctx.fillStyle = "#2a2c2a"; ctx.fill(); ctx.strokeStyle = COL.line; ctx.stroke();
+    ctx.fillStyle = COL.ink2; ctx.font = "12px Inter, system-ui, sans-serif"; ctx.textAlign = "center"; ctx.fillText(`${n} axle ${fmt(f / G, 1)} kg`, X(x), g + 18);
+  }
+  const cx = X(car.wheelbase - d.cogX), cz = Y(d.h);
+  ctx.setLineDash([4, 4]); ctx.strokeStyle = "#e8704a"; ctx.beginPath(); ctx.moveTo(cx, cz); ctx.lineTo(cx, g); ctx.stroke(); ctx.setLineDash([]);
+  ctx.beginPath(); ctx.arc(cx, cz, 7, 0, 7); ctx.fillStyle = "#e8704a"; ctx.fill();
+  ctx.fillStyle = COL.ink; ctx.textAlign = "left"; ctx.fillText(`CoG ${fmt(d.h * 1000, 0)} mm high`, cx + 12, cz - 4);
+  // downforce on each axle at this speed, drawn as arrows pushing down
+  const v = manv.v / 3.6, down = d.qcl * v * v, scale = (0.35 * s) / Math.max(1, d.m * G * 0.5);
+  for (const [x, f] of [[car.wheelbase + 0.05, down * d.ab], [-0.05, down * (1 - d.ab)]]) {
+    if (f < 1) continue;
+    const top = Y(2 * r + 0.1) - f * scale, bot = Y(2 * r + 0.1);
+    ctx.strokeStyle = COL.A; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(X(x), top); ctx.lineTo(X(x), bot); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(X(x), bot + 2); ctx.lineTo(X(x) - 6, bot - 8); ctx.lineTo(X(x) + 6, bot - 8); ctx.fillStyle = COL.A; ctx.fill();
+    ctx.fillStyle = COL.ink2; ctx.textAlign = "center"; ctx.fillText(`${fmt(f, 0)} N`, X(x), top - 8);
+  }
+  ctx.fillStyle = COL.ink3; ctx.textAlign = "left"; ctx.font = "11px Inter, system-ui, sans-serif";
+  ctx.fillText(`Blue arrows: downforce at ${manv.v} km/h (${fmt(down, 0)} N in total). Body pitch is not drawn.`, 10, 16);
+}
+
+// ---------- Suspension forces view (see suspension.js) ----------
+// A 3D view of the four corners with sliders for wheel travel, steering and roll,
+// the geometry figures of the chosen corner, and the force in every link at any
+// point on the simulated lap (or for a load typed in), plus the worst case of each
+// link over the whole lap.
+const CORNER_NAMES = ["FL", "FR", "RL", "RR"];
+const su = { corner: 0, bump: [0, 0, 0, 0], rack: 0, roll: 0, at: null, src: "lap", custom: [0, 1500, 1000], yaw: -0.9, pitch: 0.42, zoom: 1, key: "", geo: null, lapF: null };
+function suGeometry(car) {
+  const key = JSON.stringify([car.track_f, car.track_r, car.tyre_radius, car.camber_f, car.camber_r]);
+  if (su.key !== key) { su.key = key; su.geo = { front: suCorner("front", car), rear: suCorner("rear", car) }; su.lapF = null; }
+  return su.geo;
+}
+const suCorner = (axle, car) => corner(axle, car);
+// Tyre force on each corner at lap point i: [Fx, Fy, Fz] in car axes (N), FL FR RL RR.
+// Lateral force: axle share by static weight split, shared between the two tyres by load.
+// Drive or brake force: total from the car's acceleration plus drag and rolling resistance;
+// braking split by brake bias, drive to the driven axle(s) by load; within an axle by load.
+function tyreForces(res, setup, i) {
+  const c = res.ch, car = setup.car, m = car.mass_car + car.mass_driver, wf = car.weight_front / 100, d = derive(car, setup.cond);
+  const fz = [c.fz_fl[i], c.fz_fr[i], c.fz_rl[i], c.fz_rr[i]], v = c.v[i];
+  const fy = m * c.ay[i] * G, fx = m * c.ax[i] * G + d.qcd * v * v + d.rr;
+  const axle = (k) => (k < 2 ? [fz[0], fz[1]] : [fz[2], fz[3]]), share = (k) => { const a = axle(k); return fz[k] / Math.max(1, a[0] + a[1]); };
+  let xf, xr;
+  if (fx < 0) { xf = fx * car.brake_bias / 100; xr = fx - xf; }
+  else { const F = fz[0] + fz[1], R = fz[2] + fz[3]; if (car.drive === "AWD") { xf = fx * F / (F + R); xr = fx - xf; } else if (car.drive === "FWD") { xf = fx; xr = 0; } else { xf = 0; xr = fx; } }
+  return [0, 1, 2, 3].map((k) => [(k < 2 ? xf : xr) * share(k), (k < 2 ? fy * wf : fy * (1 - wf)) * share(k), fz[k]]);
+}
+// A right-hand corner is the left one mirrored: y and the sideways force change sign.
+const mirrorF = (F, k) => (k % 2 ? [F[0], -F[1], F[2]] : F);
+function suPose(k, car) {
+  const g = suGeometry(car), c = k < 2 ? g.front : g.rear, half = (k < 2 ? car.track_f : car.track_r) * 500;
+  const rollBump = half * Math.tan((su.roll * Math.PI) / 180) * (k % 2 ? 1 : -1);          // body rolls right: right side compresses
+  c.pose = { rv: [0, 0, 0], t: [0, 0, 0] };
+  const p = pose(c, su.bump[k] + rollBump, k < 2 ? (k % 2 ? -su.rack : su.rack) : 0), a = angles(c, p);
+  a.camberGround = a.camber + (k % 2 ? su.roll : -su.roll);
+  return { c, p, a };
+}
+function suLapForces(res, setup) {
+  if (su.lapF && su.lapF.res === res) return su.lapF;
+  const car = setup.car, g = suGeometry(car), n = res.ch.v.length, out = [[], [], [], []];
+  const stat = [0, 1, 2, 3].map((k) => { const c = k < 2 ? g.front : g.rear; c.pose = { rv: [0, 0, 0], t: [0, 0, 0] }; const p = pose(c, 0); return { c, p, cp: angles(c, p).cp }; });
+  for (let i = 0; i < n; i++) { const F = tyreForces(res, setup, i); for (let k = 0; k < 4; k++) out[k].push(linkForces(stat[k].c, stat[k].p, mirrorF(F[k], k), stat[k].cp)); }
+  su.lapF = { res, f: out };
+  return su.lapF;
+}
+function suForceNow(k, car, P) {
+  const res = state.results.A, setup = state.setups.A;
+  const F = su.src === "lap" && res ? mirrorF(tyreForces(res, setup, su.at)[k], k) : mirrorF(su.custom, k);
+  return { F, f: linkForces(P.c, P.p, F, P.a.cp) };
+}
+function drawSusp() {
+  if (!state.schema || view !== "susp") return;
+  const setup = state.setups.A, car = setup.car, res = state.results.A, C = LCOL();
+  $("suWhich").textContent = "Setup A";
+  if (!$("suBump0")) {
+    $("suCtl").innerHTML = `<h3>Wheel travel, mm (+ = bump)</h3>` + CORNER_NAMES.map((n, k) => `<label>${n} <b id="suBumpT${k}"></b><input type="range" id="suBump${k}" min="-30" max="30" step="1" value="0"></label>`).join("") +
+      `<h3>Steering and roll</h3><label>Rack travel, mm (+ = to the left) <b id="suRackT"></b><input type="range" id="suRack" min="-25" max="25" step="0.5" value="0"></label>
+       <label>Body roll, deg (+ = rolls to the right) <b id="suRollT"></b><input type="range" id="suRoll" min="-3" max="3" step="0.1" value="0"></label>
+       <button class="ghost" id="suReset">Back to static</button>`;
+  }
+  CORNER_NAMES.forEach((_, k) => { $("suBump" + k).value = su.bump[k]; $("suBumpT" + k).textContent = signed(su.bump[k], 0); });
+  $("suRack").value = su.rack; $("suRackT").textContent = signed(su.rack, 1); $("suRoll").value = su.roll; $("suRollT").textContent = signed(su.roll, 1);
+  document.querySelectorAll("#suCorner [data-c]").forEach((b) => b.classList.toggle("on", +b.dataset.c === su.corner));
+  // load source
+  const n = res ? res.ch.v.length : 0;
+  if (su.at == null || su.at >= n) su.at = res ? res.corners.length ? res.corners[0].apex_i ?? Math.round((res.corners[0].start_i + res.corners[0].end_i) / 2) : 0 : 0;
+  const poses = [0, 1, 2, 3].map((k) => suPose(k, car));
+  const now = poses.map((P, k) => suForceNow(k, car, P));
+  const k = su.corner, P = poses[k], A = P.a, N = now[k], names = k < 2 ? LINKS : LINKS_REAR;
+  if (!$("suSrc")) $("suLoad").innerHTML = `<label>Tyre forces from <select id="suSrc"><option value="lap">a point on the lap (Setup A)</option><option value="custom">typed in (active corner)</option></select></label>
+    <span id="suLapCtl"><input type="range" id="suAt" min="0" step="1"> <b id="suAtT"></b></span>
+    <span id="suCustCtl"><label>Fx <input type="number" id="suFx" step="50"> N</label><label>Fy <input type="number" id="suFy" step="50"> N</label><label>Fz <input type="number" id="suFz" step="50"> N</label></span>`;
+  $("suSrc").value = su.src; $("suLapCtl").hidden = su.src !== "lap"; $("suCustCtl").hidden = su.src === "lap";
+  if (res) { $("suAt").max = n - 1; $("suAt").value = su.at; const c = res.ch;
+    $("suAtT").textContent = `${fmt(su.at * res.ds, 0)} m on ${state.tracks[res.track_id] ? state.tracks[res.track_id].name : res.track_id}: ${fmt(kmh(c.v[su.at]), 0)} km/h, ${signed(c.ay[su.at], 2)} g cornering, ${signed(c.ax[su.at], 2)} g along`; }
+  ["suFx", "suFy", "suFz"].forEach((id, j) => { if (document.activeElement !== $(id)) $(id).value = Math.round(su.custom[j]); });
+  // side panel: geometry and link forces of the active corner
+  const row = (l, v) => `<tr><td>${l}</td><td>${v}</td></tr>`;
+  const mr = motionRatio(P.c, k < 2 ? (k % 2 ? -su.rack : su.rack) : 0);
+  $("suSide").innerHTML = `<h3>Geometry: ${CORNER_NAMES[k]}</h3><table>` +
+    row("Camber to the road, deg", fmt(A.camberGround, 2)) + row("Toe, deg (+ = toe in)", fmt(A.toe, 2)) + row("Kingpin inclination, deg", fmt(A.kpi, 1)) + row("Caster, deg", fmt(A.caster, 1)) +
+    row("Scrub radius, mm", fmt(A.scrub, 0)) + row("Mechanical trail, mm", fmt(A.trail, 0)) + row("Roll centre height, mm", A.rc == null ? "–" : fmt(A.rc, 0)) + row("Half track, mm", fmt(A.halfTrack, 0)) + row("Pushrod motion ratio", fmt(mr, 2)) + `</table>` +
+    `<h3>Link forces: ${CORNER_NAMES[k]}, N</h3><table>` + names.map((nm, j) => `<tr><td>${nm}</td><td class="${N.f && N.f[j] >= 0 ? "t" : "c"}">${N.f ? signed(N.f[j], 0) : "–"}</td></tr>`).join("") +
+    row("Tyre force Fx / Fy / Fz", N.F.map((x) => fmt(x, 0)).join(" / ")) + `</table>`;
+  drawSu3d(poses, now, car);
+  // kinematic curves of the active corner against wheel travel (body-relative camber; rack as set)
+  const rk = k < 2 ? (k % 2 ? -su.rack : su.rack) : 0, kin = { cam: [], toe: [], rc: [], mr: [] };
+  P.c.pose = { rv: [0, 0, 0], t: [0, 0, 0] };
+  for (let b = -30; b <= 30; b += 2) { const q = pose(P.c, b, rk), a = angles(P.c, q); kin.cam.push(a.camber); kin.toe.push(a.toe); kin.rc.push(a.rc ?? NaN); }
+  for (let b = -30; b <= 30; b += 2) { const keep = P.c.pose, L = (x) => { const q = pose(P.c, x, rk); return Math.hypot(q.pro[0] - P.c.ch.pri[0], q.pro[1] - P.c.ch.pri[1], q.pro[2] - P.c.ch.pri[2]); }; kin.mr.push(2 / Math.abs(L(b + 1) - L(b - 1))); P.c.pose = keep; }
+  const kh = $("suKin"), kx = { n: 31, dx: 2, xfmt: (t) => String(t - 30) };
+  [["kc", `Camber against wheel travel, deg (x: mm, + = bump)`, kin.cam, C.a], ["kt", "Toe against wheel travel, deg (bump steer)", kin.toe, C.b], ["kr", "Roll centre height against wheel travel, mm", kin.rc, C.c], ["km", "Pushrod motion ratio against wheel travel", kin.mr, C.d]].forEach(([id, t, data, col]) => {
+    const el = chartBlock(kh, id, `${CORNER_NAMES[k]}: ${t}`); drawLineChart(el.querySelector("canvas"), { ...kx, series: [{ data, colour: col }], xlabels: true, cursor: Math.round((su.bump[k] + 30) / 2) });
+  });
+  // along the lap, active corner
+  const host = $("suCharts");
+  if (res && su.src === "lap") {
+    const L = suLapForces(res, setup).f[k], cols = [C.a, C.f, C.b, C.d, C.c, C.e];
+    const el = chartBlock(host, "lf", `Link forces at ${CORNER_NAMES[k]} along the lap, N (+ = tension)`), cv = el.querySelector("canvas");
+    const o = { keys: names, series: names.map((_, j) => ({ data: L.map((r) => (r ? r[j] : NaN)), colour: cols[j] })) };
+    chartKeys(el, o);
+    drawLineChart(cv, { n, series: o.series, zero: true, xlabels: true, dx: res.ds, cursor: su.at, bands: res.corners.map((c) => ({ a: c.start_i, b: c.end_i })) });
+    el.querySelector("em").textContent = `${fmt(su.at * res.ds, 0)} m`;
+    if (!cv._wired) { cv._wired = true; const pick = (e) => { const j = cv._idx(e.clientX); if (j >= 0 && j < state.results.A.ch.v.length) { su.at = j; drawSusp(); } }; cv.addEventListener("click", pick); cv.addEventListener("mousemove", (e) => { if (e.buttons) pick(e); }); }
+    // worst case for every link on every corner
+    const all = suLapForces(res, setup).f, ds = res.ds;
+    const worst = (arr, j, sgn) => { let b = 0, at = 0; arr.forEach((r, i) => { if (r && sgn * r[j] > sgn * b) { b = r[j]; at = i; } }); return [b, at]; };
+    $("suWorst").innerHTML = `<h3 class="lsub">Worst case over the lap, every corner (kN, at distance m). Click a cell to go there.</h3><table class="otable su-worst"><tr><th>Link</th>${CORNER_NAMES.map((c) => `<th>${c} most tension</th><th>${c} most compression</th>`).join("")}</tr>` +
+      LINKS.map((nm, j) => `<tr><td>${j === 5 ? "Tie rod / toe link" : nm}</td>${all.map((arr) => [1, -1].map((sg) => { const [v, at] = worst(arr, j, sg); return Math.abs(v) < 1 ? `<td class="none">never</td>` : `<td data-at="${at}" class="${sg > 0 ? "t" : "c"}" style="cursor:pointer">${fmt(v / 1000, 2)} <small>@ ${fmt(at * ds, 0)}</small></td>`; }).join("")).join("")}</tr>`).join("") + `</table>`;
+  } else { host.innerHTML = ""; $("suWorst").innerHTML = su.src === "lap" ? `<p class="hint">Waiting for the lap to be simulated.</p>` : ""; }
+  $("suNote").textContent = "Assumptions: generic Formula Student hardpoints (not any team's car) scaled to the track width and tyre radius set on the page; static camber from Setup A; six two-force links with the pushrod acting on the upright near the lower ball joint (the rocker, spring and anti-roll bar beyond the pushrod are not modelled); no tyre aligning moment or rolling resistance moment. Along the lap, forces use the static geometry (wheel travel during the lap is not applied), the axle's sideways force split by the static weight distribution (torque vectoring ignored) and each axle's force shared between its tyres by load. Motion ratio here is wheel travel per unit of pushrod length change.";
+}
+function drawSu3d(poses, now, car) {
+  const cv = $("su3d"), { ctx, w, h } = setupCanvas(cv), cy = Math.cos(su.yaw), sy = Math.sin(su.yaw), cp = Math.cos(su.pitch), sp = Math.sin(su.pitch);
+  const L = car.wheelbase * 1000, s = (Math.min(w, h) / 2300) * su.zoom;
+  // car axes: x forward (rear axle at -L), y left, z up; centred between the axles
+  const P = ([x, y, z]) => { x += L / 2; const X = x * cy - y * sy, Y = x * sy + y * cy; return [w / 2 + X * s, h * 0.6 - (z * cp - Y * sp) * s, Y * cp + z * sp]; };
+  const M = (q, k) => [q[0] - (k >= 2 ? L : 0), k % 2 ? -q[1] : q[1], q[2]];
+  // ground grid
+  ctx.strokeStyle = "#232523"; ctx.lineWidth = 1;
+  for (let g = -1500; g <= 1500; g += 250) { let a = P([g - L / 2, -900, 0]), b = P([g - L / 2, 900, 0]); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+  for (let g = -900; g <= 900; g += 225) { let a = P([-1500 - L / 2, g, 0]), b = P([1500 - L / 2, g, 0]); ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); }
+  const segs = [], fmax = Math.max(500, ...now.flatMap((q) => (q.f || []).map(Math.abs)));
+  poses.forEach(({ c, p }, k) => {
+    // wheel: a circle in the wheel plane
+    const a = p.axis, e1 = unit3(cross3(a, [0, 0, 1])), e2 = cross3(e1, a), pts = [];
+    for (let i = 0; i <= 28; i++) { const t = (i / 28) * 2 * Math.PI; pts.push(M([p.wc[0] + c.R * (Math.cos(t) * e1[0] + Math.sin(t) * e2[0]), p.wc[1] + c.R * (Math.cos(t) * e1[1] + Math.sin(t) * e2[1]), p.wc[2] + c.R * (Math.cos(t) * e1[2] + Math.sin(t) * e2[2])], k)); }
+    segs.push({ type: "wheel", pts: pts.map(P), on: k === su.corner, z: P(M(p.wc, k))[2] });
+    links(c, p).forEach(([o, i], j) => { const f = now[k].f ? now[k].f[j] : 0; const A = P(M(o, k)), B = P(M(i, k)); segs.push({ type: "link", A, B, f, z: (A[2] + B[2]) / 2, on: k === su.corner }); });
+    // upright: ball joints and tie rod end joined
+    segs.push({ type: "up", pts: [p.ubj, p.lbj, p.tro, p.ubj].map((q) => P(M(q, k))), z: P(M(p.wc, k))[2] });
+    // tyre force arrow at the contact patch
+    const F = now[k].F, cp0 = angles(c, p).cp, Fm = k % 2 ? [F[0], -F[1], F[2]] : F, sc = 0.09;
+    segs.push({ type: "force", A: P(M(cp0, k)), B: P(add3(M(cp0, k), [Fm[0] * sc, (k % 2 ? -1 : 1) * Fm[1] * sc, Fm[2] * sc])), z: 1e9 });
+  });
+  segs.sort((a, b) => b.z - a.z);
+  for (const g of segs) {
+    if (g.type === "wheel") { ctx.beginPath(); g.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.fillStyle = g.on ? "rgba(57,135,229,0.10)" : "rgba(236,238,233,0.04)"; ctx.fill(); ctx.strokeStyle = g.on ? "#5b9be8" : "#555955"; ctx.lineWidth = g.on ? 2 : 1.4; ctx.stroke(); }
+    else if (g.type === "link") { ctx.strokeStyle = Math.abs(g.f) < 1 ? "#777" : g.f > 0 ? "#3987E5" : "#e8704a"; ctx.globalAlpha = g.on ? 1 : 0.55; ctx.lineWidth = 1.5 + (5 * Math.abs(g.f)) / fmax; ctx.beginPath(); ctx.moveTo(g.A[0], g.A[1]); ctx.lineTo(g.B[0], g.B[1]); ctx.stroke(); ctx.globalAlpha = 1; for (const q of [g.A, g.B]) { ctx.beginPath(); ctx.arc(q[0], q[1], 2.6, 0, 7); ctx.fillStyle = "#c9ccc5"; ctx.fill(); } }
+    else if (g.type === "up") { ctx.beginPath(); g.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.strokeStyle = "#b4b8b0"; ctx.lineWidth = 2.5; ctx.stroke(); }
+    else if (g.type === "force") { ctx.strokeStyle = "#e2c044"; ctx.fillStyle = "#e2c044"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(g.A[0], g.A[1]); ctx.lineTo(g.B[0], g.B[1]); ctx.stroke(); ctx.beginPath(); ctx.arc(g.B[0], g.B[1], 3, 0, 7); ctx.fill(); }
+  }
+  // axes key
+  const o = [52, h - 40], ax = [[[160, 0, 0], "x forward"], [[0, 160, 0], "y left"], [[0, 0, 160], "z up"]];
+  ctx.font = "11px Inter, system-ui, sans-serif"; ctx.fillStyle = COL.ink3;
+  for (const [v, t] of ax) { const a = P([v[0] - L / 2, v[1], v[2]]), b = P([-L / 2, 0, 0]); ctx.strokeStyle = COL.ink3; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(o[0] + (a[0] - b[0]) / su.zoom, o[1] + (a[1] - b[1]) / su.zoom); ctx.stroke(); ctx.fillText(t, o[0] + (a[0] - b[0]) / su.zoom + 3, o[1] + (a[1] - b[1]) / su.zoom); }
+  $("suHud").textContent = "Yellow arrows: force from the road on each tyre (0.09 mm per N)";
+}
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit3 = (a) => { const l = Math.hypot(...a) || 1; return a.map((x) => x / l); };
+const add3 = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+function wireSusp() {
+  const card = $("suspCard");
+  card.addEventListener("input", (e) => {
+    const id = e.target.id, v = +e.target.value;
+    if (id.startsWith("suBump")) su.bump[+id.slice(6)] = v; else if (id === "suRack") su.rack = v; else if (id === "suRoll") su.roll = v;
+    else if (id === "suAt") su.at = v; else if (id === "suFx" || id === "suFy" || id === "suFz") { if (isNaN(v)) return; su.custom[{ suFx: 0, suFy: 1, suFz: 2 }[id]] = v; }
+    else return;
+    drawSusp();
+  });
+  card.addEventListener("change", (e) => { if (e.target.id === "suSrc") { su.src = e.target.value; drawSusp(); } });
+  card.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-c]"); if (b && b.closest("#suCorner")) { su.corner = +b.dataset.c; drawSusp(); return; }
+    if (e.target.id === "suReset") { su.bump = [0, 0, 0, 0]; su.rack = 0; su.roll = 0; drawSusp(); return; }
+    const td = e.target.closest("td[data-at]"); if (td) { su.at = +td.dataset.at; su.src = "lap"; const tbl = td.closest("table"), col = [...td.parentElement.children].indexOf(td); su.corner = Math.floor((col - 1) / 2); drawSusp(); void tbl; }
+  });
+  const cv = $("su3d"); let drag = null;
+  cv.addEventListener("mousedown", (e) => { drag = [e.clientX, e.clientY, su.yaw, su.pitch]; cv.style.cursor = "grabbing"; });
+  window.addEventListener("mouseup", () => { drag = null; cv.style.cursor = "grab"; });
+  window.addEventListener("mousemove", (e) => { if (!drag) return; su.yaw = drag[2] + (e.clientX - drag[0]) * 0.008; su.pitch = Math.max(-0.1, Math.min(1.45, drag[3] + (e.clientY - drag[1]) * 0.006)); drawSu3d([0, 1, 2, 3].map((k) => suPose(k, state.setups.A.car)), [0, 1, 2, 3].map((k) => suForceNow(k, state.setups.A.car, suPose(k, state.setups.A.car))), state.setups.A.car); });
+  cv.addEventListener("wheel", (e) => { e.preventDefault(); su.zoom = Math.max(0.5, Math.min(3, su.zoom * (e.deltaY < 0 ? 1.1 : 0.9))); drawSusp(); }, { passive: false });
+}
+
+// ---------- Results Viewer ----------
+// Any stored run, from any simulator, read only through the common run file:
+// pick a run (and optionally a second to compare), pick channels or a quick set,
+// and they are stacked one plot per unit on a shared distance or time axis.
+const vw = { run: "now-A", cmp: "", x: "dist", chans: new Set(["vCar", "gLat", "gLong"]), group: "All", cursor: null };
+const rfCache = new WeakMap(), blFull = {};
+function pyRunFile(res, key) {
+  if (!rfCache.has(res)) rfCache.set(res, toRunFile(res, { backend: "python (in-page engine)", car: state.setups[key].car, cond: state.setups[key].cond }));
+  return rfCache.get(res);
+}
+function viewerRuns() {
+  const out = [], tn = (id) => (state.tracks[id] ? state.tracks[id].name : id);
+  for (const k of ["A", "B"]) { const r = state.results[k]; if (r && (k === "A" || state.compare)) out.push({ id: `now-${k}`, label: `Setup ${k} · ${tn(r.track_id)} · ${fmtTime(r.lap_time)} s (on screen now)`, rf: pyRunFile(r, k) }); }
+  for (const ev of EVENTS) { const r = blFull[ev.id]; if (r) out.push({ id: `bl-${ev.id}`, label: `Baseline · ${ev.name} · Setup A · ${fmtTime(r.lap_time)} s`, rf: pyRunFile(r, "A") }); }
+  for (const r of local.runs) out.push({ id: `lib-${r.id}`, label: `Team sims · ${runLabel(r)} · ${new Date(r.created).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}`, rf: r.rf });
+  return out;
+}
+const fileUnit = (rf, name) => { const c = (rf.header.channels || []).find((q) => q.name === name); return c && c.unit; };
+function drawViewer() {
+  if (!state.schema || view !== "viewer") return;
+  const runs = viewerRuns(), C = LCOL();
+  if (!runs.some((r) => r.id === vw.run)) vw.run = runs[0] ? runs[0].id : "";
+  if (vw.cmp && (!runs.some((r) => r.id === vw.cmp) || vw.cmp === vw.run)) vw.cmp = "";
+  const main = runs.find((r) => r.id === vw.run), cmp = runs.find((r) => r.id === vw.cmp);
+  const opt = (r, sel) => `<option value="${r.id}"${r.id === sel ? " selected" : ""}>${esc(r.label)}</option>`;
+  $("vwRun").innerHTML = runs.map((r) => opt(r, vw.run)).join("") || `<option>No runs yet</option>`;
+  $("vwCmp").innerHTML = `<option value="">None</option>` + runs.filter((r) => r.id !== vw.run).map((r) => opt(r, vw.cmp)).join("");
+  document.querySelectorAll("#vwX [data-x]").forEach((b) => b.classList.toggle("on", b.dataset.x === vw.x));
+  if (!main) { $("vwPlots").innerHTML = `<p class="hint">No runs yet: wait for the lap to finish, or run the baseline or a team sim.</p>`; return; }
+  const rf = main.rf, have = Object.keys(rf.channels).filter((k) => !["sLap"].includes(k));
+  const infos = have.map((k) => info(k, fileUnit(rf, k))), groups = ["All", ...new Set(infos.map((i) => i.group))];
+  if (!groups.includes(vw.group)) vw.group = "All";
+  $("vwQuick").innerHTML = QUICK.map(([nm, list]) => `<button class="ghost" data-q="${esc(nm)}"${list.some((c) => have.includes(c)) ? "" : " disabled"}>${nm}</button>`).join("");
+  $("vwGroup").innerHTML = groups.map((g) => `<option${g === vw.group ? " selected" : ""}>${esc(g)}</option>`).join("");
+  $("vwList").innerHTML = infos.filter((i) => vw.group === "All" || i.group === vw.group).map((i) => `<label><input type="checkbox" data-ch="${esc(i.name)}"${vw.chans.has(i.name) ? " checked" : ""}> ${esc(i.label)} <small>${esc(i.unit)}</small></label>`).join("");
+  // x axis: distance (by share of the lap, so two laps of slightly different length line up) or time
+  const n0 = rf.channels[have[0]].length, ds = rf.channels.sLap ? rf.channels.sLap[1] - rf.channels.sLap[0] : 1;
+  const tMain = rf.channels.tLap, tCmp = cmp && cmp.rf.channels.tLap;
+  const timeOk = !!tMain && (!cmp || !!tCmp);
+  if (!timeOk) vw.x = "dist";
+  const dt = 0.05, nT = timeOk ? Math.ceil(Math.max(tMain[tMain.length - 1], tCmp ? tCmp[tCmp.length - 1] : 0) / dt) + 1 : 0;
+  const n = vw.x === "time" ? nT : n0, dx = vw.x === "time" ? dt : ds;
+  const get = (r, name) => { const y = r.rf.channels[name]; if (!y) return null;
+    if (vw.x === "time") return onTime(r.rf.channels.tLap, y, dt, nT);
+    return r === main ? y : resampleTo(y, n0); };
+  const sel = infos.filter((i) => vw.chans.has(i.name));
+  const byUnit = new Map(); for (const i of sel) { if (!byUnit.has(i.unit)) byUnit.set(i.unit, []); byUnit.get(i.unit).push(i); }
+  const palette = [C.a, C.b, C.c, C.d, C.e, C.f];
+  const host = $("vwPlots"), defs = [...byUnit].map(([u, list]) => ({ key: "u_" + u, unit: u, list }));
+  host.querySelectorAll(".chart").forEach((el) => { if (!defs.some((d) => d.key === el.dataset.id)) el.remove(); });
+  if (!defs.length) host.insertAdjacentHTML("afterbegin", "");
+  $("vwEmpty").hidden = defs.length > 0;
+  defs.forEach((d, idx) => {
+    const series = [], keys = [];
+    d.list.forEach((i, j) => {
+      const col = palette[(sel.indexOf(i)) % palette.length];
+      const a = get(main, i.name); if (a) { series.push({ data: a.map((v) => v * i.k), colour: col }); keys.push(i.label); }
+      if (cmp) { const b = get(cmp, i.name); if (b) { series.push({ data: b.map((v) => v * i.k), colour: col, dash: [5, 4] }); keys.push(`${i.label} (compare)`); } }
+    });
+    const el = chartBlock(host, d.key, `In ${d.unit || "no unit"}`), cv = el.querySelector("canvas");
+    host.appendChild(el);          // keep the plots in the order of the channel list, so the last one carries the x axis
+    chartKeys(el, { keys, series });
+    drawLineChart(cv, { n, series, xlabels: idx === defs.length - 1, dx, cursor: vw.cursor, zero: series.some((s) => s.data.some((v) => v < 0)), xfmt: (t) => String(+t.toFixed(1)) });
+    const i = vw.cursor;
+    el.querySelector("em").textContent = i == null || i >= n ? "" : `${vw.x === "time" ? fmt(i * dt, 2) + " s" : fmt(i * ds, 0) + " m"}:  ` + series.map((s, k) => `${keys[k].replace(" (compare)", "′")} ${fmt(s.data[i], 2)}`).join("   ");
+    if (!cv._wired) { cv._wired = true;
+      cv.addEventListener("mousemove", (e) => { const j = cv._idx(e.clientX); vw.cursor = j >= 0 ? j : null; drawViewer(); });
+      cv.addEventListener("mouseleave", () => { vw.cursor = null; drawViewer(); }); }
+  });
+  const h = rf.header, sc = rf.scalars || {};
+  const lt = h.lap_time_s ?? sc.tbresim_lap_time_s ?? sc.lap_time_s;
+  $("vwSum").innerHTML = `<b>${esc(state.tracks[h.track] ? state.tracks[h.track].name : h.track)}</b> · ${esc(h.backend)} · lap ${lt != null ? fmtTime(lt) + " s" : "–"} · ${have.length} channels` +
+    (cmp ? ` · compared with <b>${esc(cmp.label)}</b> (dashed)${cmp.rf.header.track !== h.track ? ` <span class="bad">different track: traces line up by share of the lap only</span>` : ""}` : "") +
+    (vw.x === "time" ? ` · x: time, s` : ` · x: distance, m`);
+}
+function wireViewer() {
+  const card = $("viewerCard");
+  card.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.id === "vwRun") { vw.run = t.value; vw.cursor = null; } else if (t.id === "vwCmp") vw.cmp = t.value; else if (t.id === "vwGroup") vw.group = t.value;
+    else if (t.dataset.ch) t.checked ? vw.chans.add(t.dataset.ch) : vw.chans.delete(t.dataset.ch); else return;
+    drawViewer();
+  });
+  card.addEventListener("click", (e) => {
+    const q = e.target.closest("[data-q]"); if (q) { vw.chans = new Set(QUICK.find((x) => x[0] === q.dataset.q)[1]); drawViewer(); return; }
+    const x = e.target.closest("[data-x]"); if (x) { vw.x = x.dataset.x; vw.cursor = null; drawViewer(); }
+  });
+}
+
+// ---------- overview: baseline results ----------
+// The four dynamic events on Setup A, kept in this browser with a stamp of the setup
+// they were run on, so each row says whether it is current.
+const BL_KEY = "fslap.baseline.v1";
+let baseline = (() => { try { return JSON.parse(localStorage.getItem(BL_KEY)) || {}; } catch { return {}; } })();
+const saveBaseline = () => { try { localStorage.setItem(BL_KEY, JSON.stringify(baseline)); } catch {} };
+const blBusy = new Set();
+async function runBaseline(ids) {
+  const setup = clone(state.setups.A), deps = setupDeps(setup, "Setup A: ");
+  ids.forEach((id) => blBusy.add(id)); drawBaseline();
+  await Promise.all(ids.map(async (id) => {
+    const ev = EVENTS.find((e) => e.id === id);
+    try {
+      const r = await runEvent(ev, setup);
+      blFull[id] = r;
+      baseline[id] = { time: r.time, finished: r.finished, capKw: r.capKw || null, energy: r.energy_kwh, laps: r.laps, st: stamp(deps) };
+    } catch (err) { baseline[id] = { error: err.message, st: stamp(deps) }; }
+    blBusy.delete(id); saveBaseline(); drawBaseline(); drawConfig();
+  }));
+}
+function drawBaseline() {
+  if (!state.schema) return;
+  const now = setupDeps(state.setups.A, "Setup A: ");
+  let cur = 0;
+  const rows = EVENTS.map((ev) => {
+    const b = baseline[ev.id], st = b ? status(b.st, now).state : "missing";
+    if (st === "current") cur++;
+    const res = !b ? "–" : b.error ? `<span class="bad">${esc(b.error)}</span>` : b.finished ? `${fmtTime(b.time)} s${b.capKw ? `<br><small>power limit cut to ${b.capKw} kW to finish</small>` : ""}` : "did not finish";
+    const pts = b && !b.error ? fmt(eventPoints(ev, b.time, ev.best, b.finished), 1) : "–";
+    return `<tr><td>${ev.name}</td><td>${res}</td><td>${b && b.energy != null ? fmt(b.energy, 2) : "–"}</td><td>${pts} <small>/ ${ev.max}</small></td><td class="rstat">${blBusy.has(ev.id) ? `<span class="rbadge"><i></i>Running…</span>` : badge(b && b.st, now, esc)}</td><td><button class="ghost" data-bl="${ev.id}"${blBusy.size ? " disabled" : ""}>Run</button></td></tr>`;
+  });
+  $("blCount").textContent = `${cur} of ${EVENTS.length} current`;
+  $("blRunAll").disabled = blBusy.size > 0;
+  $("blTable").innerHTML = `<table class="otable bl"><tr><th>Event</th><th>Time</th><th>Energy, kWh</th><th>Points</th><th>Status</th><th></th></tr>${rows.join("")}</table>
+    <p class="hint">Points use the fastest-car times on the Studies view (placeholders until a real results sheet is typed in).</p>`;
+}
+
+// ---------- overview: configuration check ----------
+// OK = passes, Check = breaks a rule or looks wrong, To do = cannot be judged yet.
+// Rules checked against the Formula Student Rules 2026 v1.0 where a number is given.
+const DEFAULT_KEYS = ["mass_car", "cg_height", "weight_front", "mu_x", "mu_y", "cl_a", "cd_a", "motor_torque", "gear_ratio", "batt_kwh"];
+function configChecks(setup) {
+  const c = setup.car, k = setup.cond, rows = [], add = (sec, check, st, det, key) => rows.push({ sec, check, st, det, key });
+  const mm = (m) => `${Math.round(m * 1000)} mm`;
+  add("Rules", "Wheelbase at least 1525 mm (T2.9.1)", c.wheelbase * 1000 >= 1525 - 1e-6 ? "ok" : "check", mm(c.wheelbase), "wheelbase");
+  const tmin = Math.min(c.track_f, c.track_r), tmax = Math.max(c.track_f, c.track_r), tr = (100 * tmin) / tmax;
+  add("Rules", "Smaller track at least 75% of the larger (T2.9.2)", tr >= 75 ? "ok" : "check", `${mm(c.track_f)} front, ${mm(c.track_r)} rear: ${fmt(tr, 1)}%`, c.track_f < c.track_r ? "track_f" : "track_r");
+  add("Rules", "Power from the battery at most 80 kW", k.power_cap <= 80 ? "ok" : "check", `${k.power_cap} kW limit set`, "power_cap");
+  const vmax = c.cells_series * 4.2;
+  add("Rules", "Battery voltage at most 600 V", vmax <= 600 ? "ok" : "check", `${c.cells_series} cells × 4.2 V = ${fmt(vmax, 0)} V when full`, "cells_series");
+  const h = c.cg_height, tilt = (Math.atan((0.5 * (c.track_f + c.track_r) / 2) / h) * 180) / Math.PI;
+  add("Rules", "Tilt test: no tip-over at 60° (rough estimate)", tilt >= 63 ? "ok" : "check", `tips at about ${fmt(tilt, 0)}° (rigid car, half the mean track over CoG height${tilt < 63 ? "; under 63° leaves little margin for body roll" : ""})`, "cg_height");
+  const wf = c.weight_front;
+  add("Balance", "Static weight on the front 40 to 55%", wf >= 40 && wf <= 55 ? "ok" : "check", `${wf}% front`, "weight_front");
+  const ab = c.cl_a > 0 ? c.aero_balance : null;
+  if (ab != null) add("Balance", "Aero balance within 8 points of the static weight split", Math.abs(ab - wf) <= 8 ? "ok" : "check", `${ab}% aero front vs ${wf}% weight front: handling changes with speed by about this much`, "aero_balance");
+  const ideal = 100 * (wf / 100 + (h * c.mu_x) / c.wheelbase);
+  add("Brakes", "Brake bias within 7 points of ideal", Math.abs(c.brake_bias - ideal) <= 7 ? "ok" : "check", `${c.brake_bias}% set; ideal about ${fmt(ideal, 0)}% at ${fmt(c.mu_x, 2)} g with no downforce`, "brake_bias");
+  const vtop = ((c.motor_rpm / c.gear_ratio) * 2 * Math.PI * c.tyre_radius) / 60 * 3.6;
+  add("Powertrain", "Top speed at least 105 km/h", vtop >= 105 ? "ok" : "check", `${fmt(vtop, 0)} km/h at the motor's top speed (nominal voltage)`, "gear_ratio");
+  const en = baseline.endu, enSt = en && status(en.st, setupDeps(state.setups.A, "Setup A: ")).state;
+  if (setup !== state.setups.A || !en || enSt !== "current") add("Battery", "Enough energy for 22 km endurance", "todo", setup !== state.setups.A ? "Run on Setup A only: switch to Setup A" : "Run the endurance baseline to find out", "batt_kwh");
+  else add("Battery", "Enough energy for 22 km endurance", en.finished && !en.capKw ? "ok" : "check", !en.finished ? "Battery runs flat even at 5 kW" : en.capKw ? `Only lasts if the power limit is cut to ${en.capKw} kW (set: ${k.power_cap} kW)` : `Finishes at ${k.power_cap} kW, ${fmt(en.energy, 2)} kWh used of ${c.batt_kwh}`, "batt_kwh");
+  const still = DEFAULT_KEYS.filter((q) => c[q] === state.schema.car[q]).map((q) => paramDef(q).label);
+  add("Data", "Car figures measured, not the example car", still.length ? "todo" : "ok", still.length ? `${still.length} of ${DEFAULT_KEYS.length} key figures are still the example values: ${still.join(", ")}` : "All key figures changed from the example car", still.length ? DEFAULT_KEYS.find((q) => c[q] === state.schema.car[q]) : null);
+  return rows;
+}
+const PILL = { ok: "OK", check: "Check", todo: "To do" };
+function drawConfig() {
+  if (!state.schema) return;
+  const rows = configChecks(state.setups[state.active]), n = (x) => rows.filter((r) => r.st === x).length;
+  $("ovWhich").textContent = `Setup ${state.active}`;
+  $("ovNote").textContent = `${n("ok")} OK · ${n("check")} to check · ${n("todo")} to do`;
+  $("cfgTable").innerHTML = `<table class="otable cfg"><tr><th>Section</th><th>Check</th><th>Status</th><th>Detail</th></tr>` +
+    rows.map((r) => `<tr${r.key ? ` data-key="${r.key}"` : ""}><td class="sec">${r.sec}</td><td>${esc(r.check)}</td><td><span class="pill ${r.st}">${PILL[r.st]}</span></td><td class="det">${esc(r.det)}</td></tr>`).join("") + `</table>
+    <p class="hint">Assumptions: the tilt estimate treats the car as rigid (no body roll or tyre squash), so the real tip angle is a few degrees lower. Ideal brake bias is the front share of the load when braking at the tyres' grip coefficient, ignoring downforce. The 80 kW and 600 V limits are the long-standing Formula Student electric limits; their rule numbers have not been checked against the 2026 rulebook.</p>`;
+}
+function jumpTo(key) {
+  const el = $("in_" + key); if (!el) return;
+  const d = el.closest("details"); if (d) d.open = true;
+  el.scrollIntoView({ block: "center", behavior: "smooth" }); el.focus();
+  el.parentElement.classList.add("flash"); setTimeout(() => el.parentElement.classList.remove("flash"), 1500);
+}
+
 async function initEngines() {
   drawEngines();
   for (const b of BACKENDS) engine.live[b.id] = await probe(b);
@@ -1575,6 +2174,26 @@ async function initEngines() {
 }
 
 function wire() {
+  $("carTabs").onclick = (e) => { const b = e.target.closest("[data-ct]"); if (b) setCarTab(b.dataset.ct); };
+  $("carCard").addEventListener("input", (e) => { const id = e.target.id; if (id === "mvV" || id === "mvAy" || id === "mvAx") { manv[{ mvV: "v", mvAy: "ay", mvAx: "ax" }[id]] = +e.target.value; drawCar(); } });
+  $("carCard").addEventListener("click", (e) => { const b = e.target.closest("[data-mv]"); if (b) { [manv.v, manv.ay, manv.ax] = b.dataset.mv.split(",").map(Number); drawCar(); } });
+  $("form").addEventListener("input", () => setTimeout(drawCar));      // after the form has stored the new value
+  $("form").addEventListener("toggle", (e) => { if (view !== "car" || !e.target.open) return; const g = e.target.querySelector("summary").textContent; const t = Object.keys(CAR_TABS).find((k) => CAR_TABS[k].groups[0] === g); if (t && t !== carTab) setCarTab(t, true); }, true);
+  wireSusp(); wireViewer();
+  $("form").addEventListener("input", () => setTimeout(drawSusp));
+  // fold the setup panel away (remembered in this browser); the views get the full width
+  const setSide = (open) => { document.body.classList.toggle("noside", !open); $("sideBtn").textContent = open ? "◀ Hide setup" : "▶ Show setup"; $("sideBtn").setAttribute("aria-expanded", String(open)); try { localStorage.setItem("fslap.side", open ? "1" : "0"); } catch {} window.dispatchEvent(new Event("resize")); };
+  $("sideBtn").onclick = (e) => { e.stopPropagation(); setSide(document.body.classList.contains("noside")); };
+  // first visit on a narrow screen: start folded, as the panel would cover the views
+  setSide((() => { try { const v = localStorage.getItem("fslap.side"); return v == null ? window.innerWidth > 1100 : v !== "0"; } catch { return true; } })());
+  // the side panel sits just under the sticky header, whose height changes with the window width
+  const topH = () => document.documentElement.style.setProperty("--toph", $("views").closest(".top").offsetHeight + "px");
+  topH(); window.addEventListener("resize", topH);
+  if (window.ResizeObserver) new ResizeObserver(topH).observe($("views").closest(".top"));
+  $("views").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b) showView(b.dataset.v); };
+  $("blRunAll").onclick = () => runBaseline(EVENTS.map((e) => e.id));
+  $("blTable").onclick = (e) => { const id = e.target.dataset && e.target.dataset.bl; if (id) runBaseline([id]); };
+  $("cfgTable").onclick = (e) => { const tr = e.target.closest("tr[data-key]"); if (tr) jumpTo(tr.dataset.key); };
   $("preset").onchange = (e) => {
     const p = state.schema.presets.find((q) => q.id === e.target.value); if (!p) return;
     state.setups[state.active] = { car: { ...state.schema.car, ...p.car }, cond: { ...state.schema.cond, ...p.cond } };
@@ -1604,10 +2223,10 @@ function wire() {
   map.addEventListener("mouseleave", () => setCursor(null));
   map.addEventListener("click", (e) => mapPointer(e, true));
   $("ctable").addEventListener("click", (e) => { const tr = e.target.closest("tr[data-n]"); if (tr) selectCorner(+tr.dataset.n); });
-  window.addEventListener("resize", () => { drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
+  window.addEventListener("resize", () => { drawCar(); drawSusp(); drawViewer(); drawMap(); drawCharts(); drawRide(); drawGgv(); drawSweep(); drawLocalCharts(); });
 }
 
-wire(); wirePicker(); initEngines();
+wire(); wirePicker(); initEngines(); showView("overview");
 // One engine per setup, so A and B are simulated side by side rather than in turn.
 for (const k of ["A", "B"]) {
   workers[k] = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });

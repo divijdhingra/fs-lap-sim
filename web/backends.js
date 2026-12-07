@@ -67,6 +67,21 @@ export const CHANNELS = [
   { name: "TMotor", from: "motor_temp", unit: "degC", meaning: "Motor temperature", telemetry: "" },
   { name: "TTyreF", from: "temp_f", unit: "degC", meaning: "Front tyre temperature", telemetry: "" },
   { name: "TTyreR", from: "temp_r", unit: "degC", meaning: "Rear tyre temperature", telemetry: "" },
+  { name: "MMotor", from: "torque", unit: "N.m", meaning: "Motor shaft torque (negative = regen)", telemetry: "" },
+  { name: "rGripUsedF", from: "uf", unit: "-", meaning: "Share of front tyre grip in use", telemetry: "" },
+  { name: "rGripUsedR", from: "ur", unit: "-", meaning: "Share of rear tyre grip in use", telemetry: "" },
+  { name: "FzFL", from: "fz_fl", unit: "N", meaning: "Tyre load, front left", telemetry: "" },
+  { name: "FzFR", from: "fz_fr", unit: "N", meaning: "Tyre load, front right", telemetry: "" },
+  { name: "FzRL", from: "fz_rl", unit: "N", meaning: "Tyre load, rear left", telemetry: "" },
+  { name: "FzRR", from: "fz_rr", unit: "N", meaning: "Tyre load, rear right", telemetry: "" },
+  { name: "aSteer", from: "steer", unit: "deg", meaning: "Steering angle at the front wheels", telemetry: "" },
+  { name: "aSlipF", from: "slip_f", unit: "deg", meaning: "Front tyre slip angle", telemetry: "" },
+  { name: "aSlipR", from: "slip_r", unit: "deg", meaning: "Rear tyre slip angle", telemetry: "" },
+  { name: "rSlipRatio", from: "slip_ratio", unit: "%", meaning: "Driven or braked tyre slip ratio", telemetry: "" },
+  { name: "aRoll", from: "roll", unit: "deg", meaning: "Body roll", telemetry: "" },
+  { name: "aCamberFO", from: "cam_fo", unit: "deg", meaning: "Front outside tyre camber", telemetry: "" },
+  { name: "aCamberRO", from: "cam_ro", unit: "deg", meaning: "Rear outside tyre camber", telemetry: "" },
+  { name: "MzTV", from: "tv", unit: "N.m", meaning: "Torque vectoring turning moment", telemetry: "" },
 ];
 
 // Turn a Python engine result into a run file. Channels the result lacks are left out.
