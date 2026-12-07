@@ -2184,7 +2184,12 @@ function wire() {
   // fold the setup panel away (remembered in this browser); the views get the full width
   const setSide = (open) => { document.body.classList.toggle("noside", !open); $("sideBtn").textContent = open ? "◀ Hide setup" : "▶ Show setup"; $("sideBtn").setAttribute("aria-expanded", String(open)); try { localStorage.setItem("fslap.side", open ? "1" : "0"); } catch {} window.dispatchEvent(new Event("resize")); };
   $("sideBtn").onclick = (e) => { e.stopPropagation(); setSide(document.body.classList.contains("noside")); };
-  setSide((() => { try { return localStorage.getItem("fslap.side") !== "0"; } catch { return true; } })());
+  // first visit on a narrow screen: start folded, as the panel would cover the views
+  setSide((() => { try { const v = localStorage.getItem("fslap.side"); return v == null ? window.innerWidth > 1100 : v !== "0"; } catch { return true; } })());
+  // the side panel sits just under the sticky header, whose height changes with the window width
+  const topH = () => document.documentElement.style.setProperty("--toph", $("views").closest(".top").offsetHeight + "px");
+  topH(); window.addEventListener("resize", topH);
+  if (window.ResizeObserver) new ResizeObserver(topH).observe($("views").closest(".top"));
   $("views").onclick = (e) => { const b = e.target.closest("[data-v]"); if (b) showView(b.dataset.v); };
   $("blRunAll").onclick = () => runBaseline(EVENTS.map((e) => e.id));
   $("blTable").onclick = (e) => { const id = e.target.dataset && e.target.dataset.bl; if (id) runBaseline([id]); };

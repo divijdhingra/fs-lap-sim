@@ -29,6 +29,16 @@
   </div>
   <nav id="tracks" class="track-panel" aria-label="Tracks" hidden></nav>
   <div id="status" class="status" role="status">Loading physics engine…</div>
+  <nav class="views" id="views" aria-label="Views">
+    <button id="sideBtn" class="side-btn" aria-controls="side" aria-expanded="true" title="Fold the setup panel away to give the views more room">◀ Hide setup</button>
+    <button data-v="overview" class="on">Overview</button>
+    <button data-v="car">Car</button>
+    <button data-v="susp">Suspension forces</button>
+    <button data-v="lap">Lap analysis</button>
+    <button data-v="viewer">Results viewer</button>
+    <button data-v="studies">Studies and points</button>
+    <button data-v="sims">Simulators</button>
+  </nav>
 </header>
 
 <main class="layout">
@@ -59,16 +69,6 @@
   </aside>
 
   <section class="main">
-    <nav class="views" id="views" aria-label="Views">
-      <button id="sideBtn" class="side-btn" aria-controls="side" aria-expanded="true" title="Fold the setup panel away to give the views more room">◀ Hide setup</button>
-      <button data-v="overview" class="on">Overview</button>
-      <button data-v="car">Car</button>
-      <button data-v="susp">Suspension forces</button>
-      <button data-v="lap">Lap analysis</button>
-      <button data-v="viewer">Results viewer</button>
-      <button data-v="studies">Studies and points</button>
-      <button data-v="sims">Simulators</button>
-    </nav>
     <div id="kpis" class="kpis"></div>
 
     <div class="card" id="carCard" data-view="car">
