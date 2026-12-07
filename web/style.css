@@ -419,3 +419,5 @@ td.rstat .why { display: block; margin-top: 3px; max-width: 320px; white-space: 
 .vw-list small { color: var(--ink3); margin-left: auto; }
 .vw-sum { font-size: 12.5px; color: var(--ink2); margin: 0 0 6px; }
 .vw-sum .bad { color: var(--bad); }
+/* while choosing a track, hide the workspace (tabs, setup and results) */
+body.picking .layout { display: none; }

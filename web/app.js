@@ -729,7 +729,7 @@ function onWorker(e) {
     state.order = m.tracks.map((t) => t.id);
     buildPicker(); buildForm(); initSweep(); drawUpgradeEditor();
     $("preset").innerHTML = `<option value="">Choose…</option>` + m.schema.presets.map((p) => `<option value="${p.id}">${p.name}</option>`).join("");
-    $("sources").innerHTML = m.tracks.map((t) => `<b>${t.name}:</b> ${t.source}`).join(" ");
+    if ($("sources")) $("sources").innerHTML = m.tracks.map((t) => `<b>${t.name}:</b> ${t.source}`).join(" ");
     runNow();
   } else if (asks[m.id]) {                 // a background run for the optimiser or points calculator
     const f = asks[m.id]; delete asks[m.id];
@@ -1065,7 +1065,8 @@ function showTrack() {
   }
   $("tracks").querySelectorAll("button[data-id]").forEach((b) => b.classList.toggle("on", b.dataset.id === state.trackId));
 }
-function togglePanel(open) { $("tracks").hidden = !open; $("trackBtn").setAttribute("aria-expanded", open ? "true" : "false"); }
+function togglePanel(open) { $("tracks").hidden = !open; document.body.classList.toggle("picking", open);      // the picker gets the screen to itself
+  $("trackBtn").setAttribute("aria-expanded", open ? "true" : "false"); }
 // Ask one engine to turn a drawn layout into a track, then hand the finished track to the other.
 function ensureTrack(l) {
   const id = layoutId(l);
